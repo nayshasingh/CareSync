@@ -143,37 +143,15 @@ Useful local URLs:
 
 ### Backend Request Flow
 
-```mermaid
-flowchart LR
-    Client[Angular Client or API Consumer] --> Controller[Spring REST Controller]
-    Controller --> Validation[DTO Validation]
-    Validation --> Security[JWT Authentication and RBAC]
-    Security --> Service[Service Layer Business Rules]
-    Service --> Repository[Spring Data JPA Repository]
-    Repository --> DB[(MySQL Database)]
-    Service --> Mail[Java Mail Sender]
-    Mail --> Mailpit[Mailpit Local Inbox]
-    Service --> Audit[Audit and Notification Logs]
-    Audit --> DB
-```
+Authentication runs before the controller. The service then checks that the caller owns the row.
+
+![Request flow. Security checks the JWT and role, the controller validates the body, and the service enforces ownership before MySQL. Mail and logs leave the service.](docs/diagrams/request-flow.svg)
 
 ### Appointment Booking Flow
 
-```mermaid
-flowchart TD
-    Start[Patient requests appointment] --> ValidateUser[Validate patient and doctor]
-    ValidateUser --> FindSlot[Find matching doctor availability]
-    FindSlot --> SlotAvailable{Slot available?}
-    SlotAvailable -- No --> RejectUnavailable[Return validation error]
-    SlotAvailable -- Yes --> CheckOverlap[Check patient and doctor overlap]
-    CheckOverlap --> HasOverlap{Overlap found?}
-    HasOverlap -- Yes --> RejectOverlap[Return overlap error]
-    HasOverlap -- No --> CreateAppointment[Create booked appointment]
-    CreateAppointment --> MarkSlot[Mark availability unavailable]
-    MarkSlot --> Notify[Send booking emails]
-    Notify --> Log[Write audit and notification logs]
-    Log --> Done[Return appointment response DTO]
-```
+A taken or overlapping slot returns 409. A missing patient, doctor, or slot returns 404.
+
+![Booking flow. The patient must be the caller. The slot is locked, checked, then stored as one booked visit.](docs/diagrams/booking-flow.svg)
 
 ---
 
@@ -303,78 +281,9 @@ Flyway applies schema changes in order when the backend starts:
 
 ## Database Schema
 
-```mermaid
-erDiagram
-    USERS ||--o{ APPOINTMENTS : patient
-    USERS ||--o{ APPOINTMENTS : doctor
-    USERS ||--o{ AVAILABILITIES : doctor
-    AVAILABILITIES ||--o{ APPOINTMENTS : slot
-    USERS ||--o{ PASSWORD_RESET_TOKENS : resets
-    APPOINTMENTS ||--o| CONSULTATIONS : has
+Appointment parties and the slot are required foreign keys. `actor_user_id` on an audit row points at the user who acted. Notification history is stored by email, with no user foreign key.
 
-    USERS {
-        int user_id PK
-        string name
-        string role
-        string email UK
-        string password
-        string phone
-        datetime deleted_at
-    }
-
-    APPOINTMENTS {
-        int appointment_id PK
-        int patient_id FK
-        int doctor_id FK
-        int availability_id FK
-        datetime time_slot_start
-        datetime time_slot_end
-        string status
-        boolean reminder_sent
-    }
-
-    CONSULTATIONS {
-        int consultation_id PK
-        int appointment_id FK
-        string notes
-        string prescription
-    }
-
-    AVAILABILITIES {
-        int availability_id PK
-        int doctor_id FK
-        datetime time_slot_start
-        datetime time_slot_end
-        boolean is_available
-    }
-
-    AUDIT_LOGS {
-        int audit_log_id PK
-        int actor_user_id
-        string action
-        string entity_type
-        int entity_id
-        string description
-        datetime created_at
-    }
-
-    NOTIFICATION_LOGS {
-        int notification_log_id PK
-        string receiver_email
-        string subject
-        string status
-        string error_message
-        datetime created_at
-    }
-
-    PASSWORD_RESET_TOKENS {
-        int token_id PK
-        int user_id FK
-        string token_hash
-        datetime expires_at
-        datetime used_at
-    }
-```
+![Schema. Users, availability, appointments, consultations, password reset tokens, audit logs, and notification logs.](docs/diagrams/schema.svg)
 
 ---
 
