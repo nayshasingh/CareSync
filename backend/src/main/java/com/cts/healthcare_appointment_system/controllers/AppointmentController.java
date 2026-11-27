@@ -38,9 +38,10 @@ public class AppointmentController {
 			@RequestParam(required = false) String doctorName,
 			@RequestParam(required = false) LocalDateTime timeSlotStart,
 			@RequestParam(required = false) LocalDateTime timeSlotEnd,
-			@RequestParam(required = false) String status
+			@RequestParam(required = false) String status,
+			@RequestParam(required = false) Integer appointmentId
 			){
-		return appointmentService.getAllAppointments(patientId, doctorId, patientName, doctorName, timeSlotStart, timeSlotEnd, status);
+		return appointmentService.getAllAppointments(patientId, doctorId, patientName, doctorName, timeSlotStart, timeSlotEnd, status, appointmentId);
 	}
 
 	@GetMapping("/page")
@@ -52,12 +53,13 @@ public class AppointmentController {
 			@RequestParam(required = false) LocalDateTime timeSlotStart,
 			@RequestParam(required = false) LocalDateTime timeSlotEnd,
 			@RequestParam(required = false) String status,
+			@RequestParam(required = false) Integer appointmentId,
 			@RequestParam(defaultValue = "0") int page,
 			@RequestParam(defaultValue = "10") int size,
 			@RequestParam(defaultValue = "timeSlotStart") String sortBy,
 			@RequestParam(defaultValue = "desc") String sortDir
 			){
-		return appointmentService.getAppointmentsPage(patientId, doctorId, patientName, doctorName, timeSlotStart, timeSlotEnd, status, page, size, sortBy, sortDir);
+		return appointmentService.getAppointmentsPage(patientId, doctorId, patientName, doctorName, timeSlotStart, timeSlotEnd, status, appointmentId, page, size, sortBy, sortDir);
 	}
 	
 	//Retrieve a specific appointment by id

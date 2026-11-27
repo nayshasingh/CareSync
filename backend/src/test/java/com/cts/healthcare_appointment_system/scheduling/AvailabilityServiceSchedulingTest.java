@@ -24,6 +24,7 @@ import com.cts.healthcare_appointment_system.models.User;
 import com.cts.healthcare_appointment_system.repositories.AppointmentRepository;
 import com.cts.healthcare_appointment_system.repositories.AvailabilityRepository;
 import com.cts.healthcare_appointment_system.repositories.UserRepository;
+import com.cts.healthcare_appointment_system.security.AccessGuard;
 import com.cts.healthcare_appointment_system.services.AvailabilityService;
 import com.cts.healthcare_appointment_system.services.NotificationService;
 
@@ -41,6 +42,9 @@ public class AvailabilityServiceSchedulingTest {
 
     @Mock
     private NotificationService notificationService;
+
+    @Mock
+    private AccessGuard accessGuard;
 
     @InjectMocks
     private AvailabilityService availabilityService;

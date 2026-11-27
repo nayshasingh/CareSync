@@ -13,7 +13,9 @@ import com.cts.healthcare_appointment_system.dto.NotificationLogResponseDTO;
 import com.cts.healthcare_appointment_system.enums.NotificationStatus;
 import com.cts.healthcare_appointment_system.error.ApiException;
 import com.cts.healthcare_appointment_system.models.NotificationLog;
+import com.cts.healthcare_appointment_system.models.User;
 import com.cts.healthcare_appointment_system.repositories.NotificationLogRepository;
+import com.cts.healthcare_appointment_system.security.AccessGuard;
 
 import lombok.AllArgsConstructor;
 
@@ -22,6 +24,7 @@ import lombok.AllArgsConstructor;
 public class NotificationLogService {
 
     private final NotificationLogRepository notificationLogRepo;
+    private final AccessGuard accessGuard;
 
     public void recordSent(String receiverEmail, String subject) {
         record(receiverEmail, subject, NotificationStatus.SENT, null);
@@ -32,20 +35,16 @@ public class NotificationLogService {
     }
 
     public ResponseEntity<List<NotificationLogResponseDTO>> getNotificationLogs(String receiverEmail, String status) {
-        List<NotificationLog> notificationLogs;
-        if (receiverEmail != null && !receiverEmail.isBlank()) {
-            notificationLogs = notificationLogRepo.findByReceiverEmail(receiverEmail);
-        } else if (status != null && !status.isBlank()) {
-            notificationLogs = notificationLogRepo.findByStatus(parseStatus(status));
-        } else {
-            notificationLogs = notificationLogRepo.findAll(Sort.by(Direction.DESC, "createdAt"));
+        User current = accessGuard.currentUser();
+        if (receiverEmail != null && !receiverEmail.isBlank() && !receiverEmail.equalsIgnoreCase(current.getEmail())) {
+            throw new ApiException("You can only read your own notification logs", HttpStatus.FORBIDDEN);
         }
-
-        if (notificationLogs.isEmpty()) {
-            throw new ApiException("No notification logs found", HttpStatus.BAD_REQUEST);
+        List<NotificationLog> notificationLogs = notificationLogRepo.findByReceiverEmail(current.getEmail());
+        if (status != null && !status.isBlank()) {
+            NotificationStatus parsed = parseStatus(status);
+            notificationLogs = notificationLogs.stream().filter(log -> log.getStatus() == parsed).toList();
         }
-
-        return ResponseEntity.status(HttpStatus.OK).body(notificationLogs.stream().map(NotificationLogResponseDTO::from).toList());
+        return ResponseEntity.ok(notificationLogs.stream().map(NotificationLogResponseDTO::from).toList());
     }
 
     private void record(String receiverEmail, String subject, NotificationStatus status, String errorMessage) {

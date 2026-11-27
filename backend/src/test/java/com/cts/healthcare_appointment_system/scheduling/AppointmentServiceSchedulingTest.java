@@ -24,6 +24,7 @@ import com.cts.healthcare_appointment_system.models.User;
 import com.cts.healthcare_appointment_system.repositories.AppointmentRepository;
 import com.cts.healthcare_appointment_system.repositories.AvailabilityRepository;
 import com.cts.healthcare_appointment_system.repositories.UserRepository;
+import com.cts.healthcare_appointment_system.security.AccessGuard;
 import com.cts.healthcare_appointment_system.services.AppointmentService;
 import com.cts.healthcare_appointment_system.services.AuditLogService;
 import com.cts.healthcare_appointment_system.services.NotificationService;
@@ -46,6 +47,9 @@ public class AppointmentServiceSchedulingTest {
     @Mock
     private AuditLogService auditLogService;
 
+    @Mock
+    private AccessGuard accessGuard;
+
     @InjectMocks
     private AppointmentService appointmentService;
 
@@ -53,7 +57,7 @@ public class AppointmentServiceSchedulingTest {
     void testSaveAppointmentRejectsPatientOverlap() {
         LocalDateTime start = LocalDateTime.now().plusDays(1);
         LocalDateTime end = start.plusMinutes(30);
-        AppointmentDTO dto = new AppointmentDTO(1, 2, start, end);
+        AppointmentDTO dto = new AppointmentDTO(1, 2, start, end, null);
 
         User patient = createUser(1, UserRole.PATIENT);
         User doctor = createUser(2, UserRole.DOCTOR);
@@ -74,7 +78,7 @@ public class AppointmentServiceSchedulingTest {
     void testSaveAppointmentRejectsDoctorOverlap() {
         LocalDateTime start = LocalDateTime.now().plusDays(1);
         LocalDateTime end = start.plusMinutes(30);
-        AppointmentDTO dto = new AppointmentDTO(1, 2, start, end);
+        AppointmentDTO dto = new AppointmentDTO(1, 2, start, end, null);
 
         User patient = createUser(1, UserRole.PATIENT);
         User doctor = createUser(2, UserRole.DOCTOR);

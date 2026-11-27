@@ -20,8 +20,11 @@ import com.cts.healthcare_appointment_system.dto.UserResponseDTO;
 import com.cts.healthcare_appointment_system.dto.UserUpdateDTO;
 import com.cts.healthcare_appointment_system.enums.UserRole;
 import com.cts.healthcare_appointment_system.models.User;
+import com.cts.healthcare_appointment_system.repositories.AppointmentRepository;
 import com.cts.healthcare_appointment_system.repositories.UserRepository;
+import com.cts.healthcare_appointment_system.security.AccessGuard;
 import com.cts.healthcare_appointment_system.services.AuditLogService;
+import com.cts.healthcare_appointment_system.services.AvailabilityService;
 import com.cts.healthcare_appointment_system.services.UserService;
  
 @ExtendWith(MockitoExtension.class)
@@ -38,6 +41,15 @@ public class UserServiceTest {
 
     @Mock
     private AuditLogService auditLogService;
+
+    @Mock
+    private AccessGuard accessGuard;
+
+    @Mock
+    private AppointmentRepository appointmentRepo;
+
+    @Mock
+    private AvailabilityService availabilityService;
    
     @Test
     void testGetAllUsers() {
@@ -47,20 +59,14 @@ public class UserServiceTest {
         user1.setName("John");
         user1.setEmail("John@gmail.com");
         user1.setPassword("John@cr7");
-        
-        User user2 = new User();
-        user2.setUserId(2);
-        user2.setName("Alex");
-        user2.setEmail("alex@gmail.com");
-        user2.setPassword("alex@123");
-        
-        List<User> users = List.of(user1, user2);
+        user1.setRole(UserRole.PATIENT);
  
-        when(repo.findAll()).thenReturn(users);
+        when(accessGuard.currentUser()).thenReturn(user1);
  
         List<UserResponseDTO> fetchedUsers = service.getAllusers().getBody();
  
-        assertEquals(fetchedUsers.size(), 2);
+        assertEquals(1, fetchedUsers.size());
+        assertEquals("John", fetchedUsers.get(0).getName());
     }
  
     @Test
@@ -91,7 +97,7 @@ public class UserServiceTest {
         UserUpdateDTO dto = new UserUpdateDTO();
         dto.setUserId(user.getUserId());
         dto.setName(user.getName());
-        dto.setPassword(user.getPassword());
+        dto.setPhone("9748643002");
  
         when(repo.findById(1)).thenReturn(Optional.of(user));
         when(repo.save(user)).thenReturn(user);
@@ -117,7 +123,7 @@ public class UserServiceTest {
         when(repo.findById(1)).thenReturn(Optional.of(user));
        
         UserResponseDTO deletedUser = service.deleteUserById(1).getBody();
-        verify(repo, times(1)).delete(user);
+        verify(repo, times(1)).save(user);
  
         assertEquals(deletedUser.getEmail(), "mahi@gmail.com");
     }

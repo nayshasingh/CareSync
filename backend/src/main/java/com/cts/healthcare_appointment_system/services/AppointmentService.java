@@ -1,9 +1,11 @@
 package com.cts.healthcare_appointment_system.services;
 
 import java.time.LocalDateTime;
-import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Sort.Direction;
 import org.springframework.http.HttpStatus;
@@ -23,6 +25,10 @@ import com.cts.healthcare_appointment_system.models.User;
 import com.cts.healthcare_appointment_system.repositories.AppointmentRepository;
 import com.cts.healthcare_appointment_system.repositories.AvailabilityRepository;
 import com.cts.healthcare_appointment_system.repositories.UserRepository;
+import com.cts.healthcare_appointment_system.security.AccessGuard;
+import com.cts.healthcare_appointment_system.repositories.spec.AppointmentSearch;
+import com.cts.healthcare_appointment_system.repositories.spec.AppointmentSpecifications;
+import com.cts.healthcare_appointment_system.repositories.spec.QuerySorts;
 
 import jakarta.transaction.Transactional;
 import lombok.AllArgsConstructor;
@@ -38,67 +44,52 @@ public class AppointmentService {
     private UserRepository userRepo;
     private NotificationService notificationService;
     private AuditLogService auditLogService;
+    private AccessGuard accessGuard;
+
+    private static final Map<String, String> APPOINTMENT_SORT_FIELDS = Map.of(
+            "timeSlotStart", "timeSlotStart",
+            "timeSlotEnd", "timeSlotEnd",
+            "status", "status",
+            "appointmentId", "appointmentId");
 
     // GET methods
     // Get all appointments
-    public ResponseEntity<List<AppointmentResponseDTO>> getAllAppointments(int patientId, int doctorId, String patientName, String doctorName, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, String status) {
-        List<Appointment> appointments = appointmentRepo.findAll(Sort.by(Direction.DESC, "timeSlotStart"));
+    public ResponseEntity<List<AppointmentResponseDTO>> getAllAppointments(int patientId, int doctorId, String patientName, String doctorName, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, String status, Integer appointmentId) {
+        AppointmentSearch search = scopeToCaller(new AppointmentSearch(patientId, doctorId, patientName, doctorName, timeSlotStart, timeSlotEnd, status, appointmentId));
+        List<Appointment> appointments = appointmentRepo.findAll(
+                AppointmentSpecifications.matching(search),
+                Sort.by(Direction.DESC, "timeSlotStart"));
 
-        appointments = filterAppointments(patientId, doctorId, patientName, doctorName, timeSlotStart, timeSlotEnd, status, appointments);
-
-        if (appointments.isEmpty()) {
-            throw new ApiException("No appointments found", HttpStatus.BAD_REQUEST);
-        }
-
-        return ResponseEntity.status(HttpStatus.OK).body(appointments.stream().map(AppointmentResponseDTO::from).toList());
+        return ResponseEntity.ok(appointments.stream().map(AppointmentResponseDTO::from).toList());
     }
 
-    public ResponseEntity<PageResponseDTO<AppointmentResponseDTO>> getAppointmentsPage(int patientId, int doctorId, String patientName, String doctorName, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, String status, int page, int size, String sortBy, String sortDir) {
+    public ResponseEntity<PageResponseDTO<AppointmentResponseDTO>> getAppointmentsPage(int patientId, int doctorId, String patientName, String doctorName, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, String status, Integer appointmentId, int page, int size, String sortBy, String sortDir) {
         validatePageRequest(page, size);
+        AppointmentSearch search = scopeToCaller(new AppointmentSearch(patientId, doctorId, patientName, doctorName, timeSlotStart, timeSlotEnd, status, appointmentId));
+        Sort sort = QuerySorts.of(sortBy, sortDir, APPOINTMENT_SORT_FIELDS);
 
-        List<Appointment> appointments = appointmentRepo.findAll();
-        appointments = filterAppointments(patientId, doctorId, patientName, doctorName, timeSlotStart, timeSlotEnd, status, appointments);
-        appointments = sortAppointments(appointments, sortBy, sortDir);
+        Page<Appointment> appointments = appointmentRepo.findAll(
+                AppointmentSpecifications.matching(search),
+                PageRequest.of(page, size, sort));
 
-        if (appointments.isEmpty()) {
-            throw new ApiException("No appointments found", HttpStatus.BAD_REQUEST);
-        }
-
-        int totalElements = appointments.size();
-        int totalPages = (int) Math.ceil((double) totalElements / size);
-        int fromIndex = page * size;
-        if (fromIndex >= totalElements) {
-            throw new ApiException("Requested page is out of range", HttpStatus.BAD_REQUEST);
-        }
-
-        int toIndex = Math.min(fromIndex + size, totalElements);
-        List<AppointmentResponseDTO> content = appointments.subList(fromIndex, toIndex).stream().map(AppointmentResponseDTO::from).toList();
-
-        PageResponseDTO<AppointmentResponseDTO> response = new PageResponseDTO<>(
-                content,
-                page,
-                size,
-                totalElements,
-                totalPages,
-                page == 0,
-                page == totalPages - 1);
-
-        return ResponseEntity.status(HttpStatus.OK).body(response);
+        return ResponseEntity.ok(PageResponseDTO.from(appointments, AppointmentResponseDTO::from));
     }
 
     // Get appointment by id
     public ResponseEntity<AppointmentResponseDTO> getAppointmentById(int id) {
         Appointment appointment = appointmentRepo.findById(id).orElse(null);
         if (appointment == null) {
-            throw new ApiException("No appointment found with id: " + id, HttpStatus.BAD_REQUEST);
+            throw new ApiException("No appointment found with id: " + id, HttpStatus.NOT_FOUND);
         }
-        return ResponseEntity.status(HttpStatus.OK).body(AppointmentResponseDTO.from(appointment));
+        accessGuard.requireParticipant(appointment);
+        return ResponseEntity.ok(AppointmentResponseDTO.from(appointment));
     }
 
     // POST methods
     // Save an appointment
     @Transactional
     public ResponseEntity<AppointmentResponseDTO> saveAppointment(AppointmentDTO dto) {
+        accessGuard.requireSelf(dto.getPatientId());
         int patientId = dto.getPatientId();
         int doctorId = dto.getDoctorId();
         LocalDateTime timeSlotStart = dto.getTimeSlotStart();
@@ -107,21 +98,24 @@ public class AppointmentService {
         User patient = userRepo.findById(patientId).orElse(null);
         User doctor = userRepo.findById(doctorId).orElse(null);
 
-        Availability availability = availabilityRepo.findByDoctorUserIdAndTimeSlotStartAndTimeSlotEnd(doctorId, timeSlotStart, timeSlotEnd).orElse(null);
+        Availability availability = lockAvailability(dto.getAvailabilityId(), doctorId, timeSlotStart, timeSlotEnd);
 
-        if (patient == null || patient.getRole() != UserRole.PATIENT) {
-            throw new ApiException("Invalid patient id: " + patientId, HttpStatus.BAD_REQUEST);
+        if (patient == null || patient.getDeletedAt() != null || patient.getRole() != UserRole.PATIENT) {
+            throw new ApiException("Invalid patient id: " + patientId, HttpStatus.NOT_FOUND);
         }
 
-        if (doctor == null || doctor.getRole() != UserRole.DOCTOR) {
-            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.BAD_REQUEST);
+        if (doctor == null || doctor.getDeletedAt() != null || doctor.getRole() != UserRole.DOCTOR) {
+            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.NOT_FOUND);
         }
 
         if (availability == null) {
-            throw new ApiException("Invalid availability time slot details", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Invalid availability time slot details", HttpStatus.NOT_FOUND);
+        }
+        if (!availability.getTimeSlotStart().equals(timeSlotStart) || !availability.getTimeSlotEnd().equals(timeSlotEnd) || availability.getDoctor().getUserId() != doctorId) {
+            throw new ApiException("Availability does not match the requested doctor and time", HttpStatus.BAD_REQUEST);
         }
         if (!availability.isAvailable()) {
-            throw new ApiException("Sorry, the slot is not available", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Sorry, the slot is not available", HttpStatus.CONFLICT);
         }
 
         validateTimeRange(timeSlotStart, timeSlotEnd);
@@ -130,17 +124,13 @@ public class AppointmentService {
         Appointment appointment = new Appointment();
         appointment.setDoctor(doctor);
         appointment.setPatient(patient);
-        appointment.setTimeSlotStart(timeSlotStart);
-        appointment.setTimeSlotEnd(timeSlotEnd);
+        appointment.setTimeSlotStart(availability.getTimeSlotStart());
+        appointment.setTimeSlotEnd(availability.getTimeSlotEnd());
+        appointment.setAvailability(availability);
+        appointment.setReminderSent(false);
         appointment.book();
 
         availability.setAvailable(false);
-
-        doctor.getDoctorAppointments().add(appointment);
-        patient.getPatientAppointments().add(appointment);
-
-        userRepo.save(patient);
-        userRepo.save(doctor);
 
         availabilityRepo.save(availability);
 
@@ -152,32 +142,42 @@ public class AppointmentService {
         notificationService.sendBookedEmail(appointment);
         auditLogService.record(patient.getUserId(), "APPOINTMENT_BOOKED", "APPOINTMENT", appointment.getAppointmentId(), "Appointment booked with doctor id: " + doctor.getUserId());
 
-        return ResponseEntity.status(HttpStatus.OK).body(AppointmentResponseDTO.from(appointment));
+        return ResponseEntity.status(HttpStatus.CREATED).body(AppointmentResponseDTO.from(appointment));
     }
 
     // PUT methods
     // Cancel an appointment
     @Transactional
     public ResponseEntity<AppointmentResponseDTO> cancelAppointment(int id) {
-        Appointment appointment = appointmentRepo.findById(id).orElse(null);
-        if (appointment == null) {
-            throw new ApiException("Invalid appointment with id: " + id, HttpStatus.BAD_REQUEST);
+        Appointment appointment = loadAppointment(id);
+        accessGuard.requirePatient(appointment);
+        return ResponseEntity.ok(AppointmentResponseDTO.from(performCancel(appointment, false)));
+    }
+
+    @Transactional
+    public void cancelForClosure(int id) {
+        performCancel(loadAppointment(id), true);
+    }
+
+    private Appointment performCancel(Appointment appointment, boolean accountClosure) {
+        if(!accountClosure && appointment.getConsultation() != null){
+            throw new ApiException("Can't cancel an appointment after consultation is given.", HttpStatus.CONFLICT);
         }
 
-        if(appointment.getConsultation() != null){
-            throw new ApiException("Can't cancel an appointment after consultation is given.", HttpStatus.BAD_REQUEST);
+        if (!accountClosure && appointment.getStatus() == AppointmentStatus.COMPLETED) {
+            throw new ApiException("Can't cancel a completed appointment", HttpStatus.CONFLICT);
         }
-
-        if (appointment.getStatus() != AppointmentStatus.COMPLETED) {
-            appointment.cancel();
-        } else {
-            throw new ApiException("Can't cancel a completed appointment", HttpStatus.BAD_REQUEST);
+        if (appointment.getStatus() == AppointmentStatus.CANCELLED) {
+            return appointment;
         }
-        int doctorId = appointment.getDoctor().getUserId();
-        LocalDateTime timeSlotStart = appointment.getTimeSlotStart();
+        appointment.cancel();
         LocalDateTime timeSlotEnd = appointment.getTimeSlotEnd();
 
-        Availability availability = availabilityRepo.findByDoctorUserIdAndTimeSlotStartAndTimeSlotEnd(doctorId, timeSlotStart, timeSlotEnd).orElse(null);
+        Availability availability = appointment.getAvailability();
+        if (availability == null && appointment.getDoctor() != null) {
+            availability = availabilityRepo.findByDoctorUserIdAndTimeSlotStartAndTimeSlotEnd(
+                    appointment.getDoctor().getUserId(), timeSlotStartOf(appointment), timeSlotEnd).orElse(null);
+        }
 
         // Make the availability slot available, if it is cancelled before end
         if (timeSlotEnd.isAfter(LocalDateTime.now())) {
@@ -195,7 +195,7 @@ public class AppointmentService {
         notificationService.sendCancellationEmail(appointment);
         auditLogService.record(appointment.getPatient() == null ? null : appointment.getPatient().getUserId(), "APPOINTMENT_CANCELLED", "APPOINTMENT", appointment.getAppointmentId(), "Appointment was cancelled");
 
-        return ResponseEntity.status(HttpStatus.OK).body(AppointmentResponseDTO.from(appointment));
+        return appointment;
     }
 
     // Reschedule an appointment to another available slot
@@ -208,31 +208,29 @@ public class AppointmentService {
 
         validateTimeRange(newTimeSlotStart, newTimeSlotEnd);
 
-        Appointment appointment = appointmentRepo.findById(appointmentId).orElse(null);
-        if (appointment == null) {
-            throw new ApiException("Invalid appointment with id: " + appointmentId, HttpStatus.BAD_REQUEST);
-        }
+        Appointment appointment = loadAppointment(appointmentId);
+        accessGuard.requirePatient(appointment);
         if (appointment.getStatus() != AppointmentStatus.BOOKED) {
-            throw new ApiException("Only booked appointments can be rescheduled", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Only booked appointments can be rescheduled", HttpStatus.CONFLICT);
         }
         if (appointment.getConsultation() != null) {
-            throw new ApiException("Can't reschedule an appointment after consultation is given.", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Can't reschedule an appointment after consultation is given.", HttpStatus.CONFLICT);
         }
         if (appointment.getTimeSlotStart().isBefore(LocalDateTime.now())) {
-            throw new ApiException("Can't reschedule an appointment after it has started", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Can't reschedule an appointment after it has started", HttpStatus.CONFLICT);
         }
 
         User doctor = userRepo.findById(doctorId).orElse(null);
-        if (doctor == null || doctor.getRole() != UserRole.DOCTOR) {
-            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.BAD_REQUEST);
+        if (doctor == null || doctor.getDeletedAt() != null || doctor.getRole() != UserRole.DOCTOR) {
+            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.NOT_FOUND);
         }
 
-        Availability newAvailability = availabilityRepo.findByDoctorUserIdAndTimeSlotStartAndTimeSlotEnd(doctorId, newTimeSlotStart, newTimeSlotEnd).orElse(null);
+        Availability newAvailability = lockAvailability(null, doctorId, newTimeSlotStart, newTimeSlotEnd);
         if (newAvailability == null) {
-            throw new ApiException("Invalid availability time slot details", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Invalid availability time slot details", HttpStatus.NOT_FOUND);
         }
         if (!newAvailability.isAvailable()) {
-            throw new ApiException("Sorry, the slot is not available", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Sorry, the slot is not available", HttpStatus.CONFLICT);
         }
 
         int patientId = appointment.getPatient().getUserId();
@@ -251,8 +249,10 @@ public class AppointmentService {
         availabilityRepo.save(newAvailability);
 
         appointment.setDoctor(doctor);
-        appointment.setTimeSlotStart(newTimeSlotStart);
-        appointment.setTimeSlotEnd(newTimeSlotEnd);
+        appointment.setAvailability(newAvailability);
+        appointment.setTimeSlotStart(newAvailability.getTimeSlotStart());
+        appointment.setTimeSlotEnd(newAvailability.getTimeSlotEnd());
+        appointment.setReminderSent(false);
         appointmentRepo.save(appointment);
 
         log.info("Rescheduled appointment with id: {} to doctor id: {} from {} to {}", appointmentId, doctorId, newTimeSlotStart, newTimeSlotEnd);
@@ -265,14 +265,11 @@ public class AppointmentService {
     // Complete an appointment
     @Transactional
     public ResponseEntity<AppointmentResponseDTO> completeAppointment(int id) {
-        Appointment appointment = appointmentRepo.findById(id).orElse(null);
-
-        if (appointment == null) {
-            throw new ApiException("Invalid appointment with id: " + id, HttpStatus.BAD_REQUEST);
-        }
+        Appointment appointment = loadAppointment(id);
+        accessGuard.requireDoctor(appointment);
 
         if(appointment.getStatus() == AppointmentStatus.CANCELLED){
-            throw new ApiException("Can't mark a cancelled appointment as completed", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Can't mark a cancelled appointment as completed", HttpStatus.CONFLICT);
         }
 
         int doctorId = appointment.getDoctor().getUserId();
@@ -289,7 +286,7 @@ public class AppointmentService {
                 availabilityRepo.save(availability);
             }
         } else {
-            throw new ApiException("Can't mark as complete an appointment before it has started", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Can't mark as complete an appointment before it has started", HttpStatus.CONFLICT);
         }
 
         appointmentRepo.save(appointment);
@@ -311,72 +308,47 @@ public class AppointmentService {
 
     private void validateNoBookedOverlap(int patientId, int doctorId, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, Integer excludedAppointmentId) {
         if (appointmentRepo.existsBookedPatientOverlap(patientId, timeSlotStart, timeSlotEnd, excludedAppointmentId)) {
-            throw new ApiException("Patient already has a booked appointment in this time slot", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Patient already has a booked appointment in this time slot", HttpStatus.CONFLICT);
         }
         if (appointmentRepo.existsBookedDoctorOverlap(doctorId, timeSlotStart, timeSlotEnd, excludedAppointmentId)) {
-            throw new ApiException("Doctor already has a booked appointment in this time slot", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Doctor already has a booked appointment in this time slot", HttpStatus.CONFLICT);
         }
     }
 
-    private List<Appointment> filterAppointments(int patientId, int doctorId, String patientName, String doctorName, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, String status, List<Appointment> appointments) {
-        if(patientId != 0){
-            // As, the associated patient or doctor can be NULL (may be they have deleted their account), checking not NULL to avoid NULL pointer exception
-            appointments = appointments.stream().filter(a -> a.getPatient() != null).filter(a -> a.getPatient().getUserId() == patientId).toList();
-        }
-        if(doctorId != 0){
-            appointments = appointments.stream().filter(a -> a.getDoctor() != null).filter(a -> a.getDoctor().getUserId() == doctorId).toList();
-        }
-
-        if(patientName != null){
-            if (!patientName.trim().equals("")) {
-                appointments = appointments.stream().filter(a -> a.getPatient() != null).filter(a -> a.getPatient().getName().toLowerCase().startsWith(patientName.trim().toLowerCase())).toList();
-            }
-        }
-
-        if(doctorName != null){
-            if (!doctorName.trim().equals("")) {
-                appointments = appointments.stream().filter(a -> a.getDoctor() != null).filter(a -> a.getDoctor().getName().toLowerCase().startsWith(doctorName.trim().toLowerCase())).toList();
-            }
-        }
-
-        if (timeSlotStart != null) {
-            appointments = appointments.stream().filter(a -> a.getTimeSlotStart().isAfter(timeSlotStart) || a.getTimeSlotStart().isEqual(timeSlotStart)).toList();
-        }
-
-        if (timeSlotEnd != null) {
-            appointments = appointments.stream().filter(a -> a.getTimeSlotEnd().isBefore(timeSlotEnd) || a.getTimeSlotEnd().isEqual(timeSlotEnd)).toList();
-        }
-
-        if (status != null) {
-            if (status.equalsIgnoreCase("cancelled")) {
-                appointments = appointments.stream().filter(a -> a.getStatus() == AppointmentStatus.CANCELLED).toList();
-            } else if (status.equalsIgnoreCase("booked")) {
-                appointments = appointments.stream().filter(a -> a.getStatus() == AppointmentStatus.BOOKED).toList();
-            } else if (status.equalsIgnoreCase("completed")) {
-                appointments = appointments.stream().filter(a -> a.getStatus() == AppointmentStatus.COMPLETED).toList();
-            } else {
-                throw new ApiException("Invalid status provided: " + status, HttpStatus.BAD_REQUEST);
-            }
-        }
-        return appointments;
+    private Appointment loadAppointment(int id) {
+        return appointmentRepo.findById(id).orElseThrow(() -> new ApiException("No appointment found with id: " + id, HttpStatus.NOT_FOUND));
     }
 
-    private List<Appointment> sortAppointments(List<Appointment> appointments, String sortBy, String sortDir) {
-        Comparator<Appointment> comparator = switch (sortBy) {
-            case "timeSlotStart" -> Comparator.comparing(Appointment::getTimeSlotStart);
-            case "timeSlotEnd" -> Comparator.comparing(Appointment::getTimeSlotEnd);
-            case "status" -> Comparator.comparing(a -> a.getStatus().name());
-            case "appointmentId" -> Comparator.comparing(Appointment::getAppointmentId);
-            default -> throw new ApiException("Invalid appointment sort field: " + sortBy, HttpStatus.BAD_REQUEST);
-        };
+    private LocalDateTime timeSlotStartOf(Appointment appointment) {
+        return appointment.getTimeSlotStart();
+    }
 
-        if (sortDir.equalsIgnoreCase("desc")) {
-            comparator = comparator.reversed();
-        } else if (!sortDir.equalsIgnoreCase("asc")) {
-            throw new ApiException("Invalid sort direction: " + sortDir, HttpStatus.BAD_REQUEST);
+    private Availability lockAvailability(Integer availabilityId, int doctorId, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd) {
+        Availability located = null;
+        if (availabilityId != null) {
+            located = availabilityRepo.findById(availabilityId).orElse(null);
         }
+        if (located == null) {
+            located = availabilityRepo.findByDoctorUserIdAndTimeSlotStartAndTimeSlotEnd(doctorId, timeSlotStart, timeSlotEnd).orElse(null);
+        }
+        if (located == null || located.getAvailabilityId() <= 0) {
+            return located;
+        }
+        return availabilityRepo.findByIdForUpdate(located.getAvailabilityId()).orElse(located);
+    }
 
-        return appointments.stream().sorted(comparator).toList();
+    private AppointmentSearch scopeToCaller(AppointmentSearch search) {
+        User me = accessGuard.currentUser();
+        if (me.getRole() == UserRole.PATIENT) {
+            if (search.patientId() != 0 && search.patientId() != me.getUserId()) {
+                throw new ApiException("You can only list your own appointments", HttpStatus.FORBIDDEN);
+            }
+            return new AppointmentSearch(me.getUserId(), search.doctorId(), search.patientName(), search.doctorName(), search.timeSlotStart(), search.timeSlotEnd(), search.status(), search.appointmentId());
+        }
+        if (search.doctorId() != 0 && search.doctorId() != me.getUserId()) {
+            throw new ApiException("You can only list your own appointments", HttpStatus.FORBIDDEN);
+        }
+        return new AppointmentSearch(search.patientId(), me.getUserId(), search.patientName(), search.doctorName(), search.timeSlotStart(), search.timeSlotEnd(), search.status(), search.appointmentId());
     }
 
     private void validatePageRequest(int page, int size) {

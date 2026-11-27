@@ -1,5 +1,6 @@
 package com.cts.healthcare_appointment_system.models;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -65,6 +66,9 @@ public class User {
 
     @Column(name = "phone", columnDefinition = "CHAR(10)")
     private String phone;
+
+    @Column(name = "deleted_at")
+    private LocalDateTime deletedAt;
 
     // To add availability to the current user (DOCTOR)
     public void addAvailability(Availability availability) {

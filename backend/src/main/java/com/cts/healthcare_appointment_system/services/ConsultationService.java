@@ -14,8 +14,10 @@ import com.cts.healthcare_appointment_system.enums.AppointmentStatus;
 import com.cts.healthcare_appointment_system.error.ApiException;
 import com.cts.healthcare_appointment_system.models.Appointment;
 import com.cts.healthcare_appointment_system.models.Consultation;
+import com.cts.healthcare_appointment_system.models.User;
 import com.cts.healthcare_appointment_system.repositories.AppointmentRepository;
 import com.cts.healthcare_appointment_system.repositories.ConsultationRepository;
+import com.cts.healthcare_appointment_system.security.AccessGuard;
 
 import jakarta.transaction.Transactional;
 import lombok.AllArgsConstructor;
@@ -30,34 +32,37 @@ public class ConsultationService {
     private AppointmentRepository appointmentRepo;
     private NotificationService notificationService;
     private AuditLogService auditLogService;
+    private AccessGuard accessGuard;
 
     // GET methods
     // Get all consultations
     public ResponseEntity<List<ConsultationResponseDTO>> getAllConsultations(Integer appointmentId){
+        User me = accessGuard.currentUser();
         List<Consultation> consultations;
-        // appointmentId not provided
         if(appointmentId == null){
-            consultations = repo.findAll();
-            if(consultations.isEmpty()){
-                throw new ApiException("No consultations available", HttpStatus.BAD_REQUEST);
+            consultations = me.getRole() == com.cts.healthcare_appointment_system.enums.UserRole.PATIENT
+                    ? repo.findByAppointmentPatientUserId(me.getUserId())
+                    : repo.findByAppointmentDoctorUserId(me.getUserId());
+        }else{
+            Appointment appointment = appointmentRepo.findById(appointmentId).orElse(null);
+            if (appointment == null) {
+                throw new ApiException("No appointment with id: " + appointmentId, HttpStatus.NOT_FOUND);
             }
-        }else{  // appointmentId provided
+            accessGuard.requireParticipant(appointment);
             Consultation consultation = repo.findByAppointmentAppointmentId(appointmentId).orElse(null);
-            if(consultation == null){
-                throw new ApiException("No consultation available with appointment id: " + appointmentId, HttpStatus.BAD_REQUEST);
-            }
-            consultations = List.of(consultation);
+            consultations = consultation == null ? List.of() : List.of(consultation);
         }
-        return ResponseEntity.status(HttpStatus.OK).body(consultations.stream().map(ConsultationResponseDTO::from).toList());
+        return ResponseEntity.ok(consultations.stream().map(ConsultationResponseDTO::from).toList());
     }
 
     // Get consultation by id
     public ResponseEntity<ConsultationResponseDTO> getConsultationById(int id){
         Consultation consultation = repo.findById(id).orElse(null);
         if(consultation == null){
-            throw new ApiException("No consultation available with id: " + id, HttpStatus.BAD_REQUEST);
+            throw new ApiException("No consultation available with id: " + id, HttpStatus.NOT_FOUND);
         }
-        return ResponseEntity.status(HttpStatus.OK).body(ConsultationResponseDTO.from(consultation));
+        accessGuard.requireParticipant(consultation.getAppointment());
+        return ResponseEntity.ok(ConsultationResponseDTO.from(consultation));
     }
 
     // POST methods
@@ -70,14 +75,15 @@ public class ConsultationService {
         Appointment appointment = appointmentRepo.findById(appointmentId).orElse(null);
 
         if(appointment == null){
-            throw new ApiException("No appointment with id: " + appointmentId, HttpStatus.BAD_REQUEST);
+            throw new ApiException("No appointment with id: " + appointmentId, HttpStatus.NOT_FOUND);
         }
+        accessGuard.requireDoctor(appointment);
         if(appointment.getStatus() == AppointmentStatus.CANCELLED){
-            throw new ApiException("Appointment with id: " + appointmentId + " is cancelled", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Appointment with id: " + appointmentId + " is cancelled", HttpStatus.CONFLICT);
         }
 
         if(appointment.getConsultation() != null){
-            throw new ApiException("Appointment with id: " + appointmentId + " is alreay having one consultation, please modify it or delete it", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Appointment with id: " + appointmentId + " is alreay having one consultation, please modify it or delete it", HttpStatus.CONFLICT);
         }
 
         // Consultation can't be given before the appointment has started
@@ -101,7 +107,7 @@ public class ConsultationService {
         log.info("Created a new consultation for appointmentd with id: {}", dto.getAppointmentId());
         auditLogService.record(appointment.getDoctor() == null ? null : appointment.getDoctor().getUserId(), "CONSULTATION_CREATED", "CONSULTATION", consultation.getConsultationId(), "Consultation created for appointment id: " + appointment.getAppointmentId());
 
-        return ResponseEntity.status(HttpStatus.OK).body(ConsultationResponseDTO.from(consultation));
+        return ResponseEntity.status(HttpStatus.CREATED).body(ConsultationResponseDTO.from(consultation));
     }
 
     // PUT methods
@@ -115,8 +121,9 @@ public class ConsultationService {
         Consultation consultation = repo.findById(consultationId).orElse(null);
 
         if(consultation == null){
-            throw new ApiException("Invalid consultation id: " + consultationId, HttpStatus.BAD_REQUEST);
+            throw new ApiException("Invalid consultation id: " + consultationId, HttpStatus.NOT_FOUND);
         }
+        accessGuard.requireDoctor(consultation.getAppointment());
 
         consultation.setNotes(notes);
         consultation.setPrescription(prescription);
@@ -135,8 +142,9 @@ public class ConsultationService {
         Consultation consultation = repo.findById(id).orElse(null);
 
         if(consultation == null){
-            throw new ApiException("Invalid consultation id: " + id, HttpStatus.BAD_REQUEST);
+            throw new ApiException("Invalid consultation id: " + id, HttpStatus.NOT_FOUND);
         }
+        accessGuard.requireDoctor(consultation.getAppointment());
         
         log.info("Deleted a consultation with id: {} for appointmentId: {}", consultation.getConsultationId(), consultation.getAppointment().getAppointmentId());
 

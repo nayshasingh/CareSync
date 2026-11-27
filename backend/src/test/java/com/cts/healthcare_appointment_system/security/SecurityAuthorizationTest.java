@@ -35,7 +35,8 @@ public class SecurityAuthorizationTest {
                 1,
                 2,
                 LocalDateTime.now().plusDays(1),
-                LocalDateTime.now().plusDays(1).plusMinutes(30));
+                LocalDateTime.now().plusDays(1).plusMinutes(30),
+                null);
 
         mockMvc.perform(post("/appointments")
                 .with(user("doctor@example.com").authorities(() -> "DOCTOR"))

@@ -13,8 +13,17 @@ public class ApiUserDetails implements UserDetails{
 
     private User user;
 
-    ApiUserDetails(User user){
+    public ApiUserDetails(User user){
         this.user = user;
+    }
+
+    public User getUser() {
+        return user;
+    }
+
+    @Override
+    public boolean isEnabled() {
+        return user.getDeletedAt() == null;
     }
 
     @Override

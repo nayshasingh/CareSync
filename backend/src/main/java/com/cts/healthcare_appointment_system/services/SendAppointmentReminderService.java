@@ -26,13 +26,12 @@ public class SendAppointmentReminderService {
         LocalDateTime currTime = LocalDateTime.now();
         LocalDateTime after2Hrs = currTime.plusHours(2);
 
-        List<Appointment> upcomingAppointments = appointmentRepo.findByTimeSlotStartBetween(currTime, after2Hrs);
+        List<Appointment> upcomingAppointments = appointmentRepo.findByStatusAndReminderSentFalseAndTimeSlotStartBetween(AppointmentStatus.BOOKED, currTime, after2Hrs);
 
-        // Only send the appointment reminders to the BOOKED appointments
-        for(Appointment a: upcomingAppointments){
-            if(a.getStatus() == AppointmentStatus.BOOKED){
-                notificationService.sendReminderEmail(a);
-            }
+        for (Appointment appointment : upcomingAppointments) {
+            appointment.setReminderSent(true);
+            appointmentRepo.save(appointment);
+            notificationService.sendReminderEmail(appointment);
         }
     }
 }

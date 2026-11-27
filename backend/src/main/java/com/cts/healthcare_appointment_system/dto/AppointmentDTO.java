@@ -31,4 +31,7 @@ public class AppointmentDTO {
     @NotNull(message = "Time slot end cannot be null")
     @Future(message = "Time slot end must be in the future")
     private LocalDateTime timeSlotEnd;
+
+    @Positive(message = "Availability id must be positive")
+    private Integer availabilityId;
 }

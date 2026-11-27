@@ -14,3 +14,8 @@ spring:
   mail:
     host: localhost
     port: 1025
+
+security:
+  jwt:
+    secret: local-dev-jwt-secret-key-32bytes!!
+    expiration-ms: 604800000

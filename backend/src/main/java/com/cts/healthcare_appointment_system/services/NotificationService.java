@@ -18,6 +18,13 @@ public class NotificationService {
     private EmailService service;
 
     
+    public void sendPasswordResetEmail(String email, String token) {
+        String subject = "Reset your CareSync password";
+        String body = "Use this reset token within 30 minutes:\n\n" + token
+                + "\n\nIf you did not request a reset, ignore this email.\n";
+        service.sendEmail(email, subject, body);
+    }
+
     public void sendReminderEmail(Appointment appointment){
 
         User doctor = appointment.getDoctor();

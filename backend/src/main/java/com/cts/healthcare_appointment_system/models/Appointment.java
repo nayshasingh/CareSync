@@ -54,9 +54,16 @@ public class Appointment {
     @Column(name = "time_slot_end")
     private LocalDateTime timeSlotEnd;
 
+    @ManyToOne
+    @JoinColumn(name = "availability_id")
+    private Availability availability;
+
     @Enumerated(value = EnumType.STRING)
     @Column(name = "status")
     private AppointmentStatus status;
+
+    @Column(name = "reminder_sent", nullable = false)
+    private boolean reminderSent = false;
 
     public void book() {
         this.setStatus(AppointmentStatus.BOOKED);

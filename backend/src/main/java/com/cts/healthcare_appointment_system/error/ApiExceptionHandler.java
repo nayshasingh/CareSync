@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -42,8 +43,7 @@ public class ApiExceptionHandler{
     // Handle Database integrity violation exceptions
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiErrorResponseDTO> handleDataIntegrityViolationException(DataIntegrityViolationException ex, HttpServletRequest req){
-        String message = ex.getRootCause() != null ? ex.getRootCause().getMessage() : "Database constraint violation";
-        return buildResponse("Database Constraint Violation", message, HttpStatus.BAD_REQUEST, req, null);
+        return buildResponse("Conflict", "The request conflicts with existing data", HttpStatus.CONFLICT, req, null);
     }
  
     // Handle HTTP method not allowed exception
@@ -60,19 +60,24 @@ public class ApiExceptionHandler{
     // Handle message not readable exception
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiErrorResponseDTO> handleHttpMessageNotReadableException(HttpMessageNotReadableException ex, HttpServletRequest req){
-        return buildResponse("Invalid Request Body", ex.getMessage(), HttpStatus.BAD_REQUEST, req, null);
+        return buildResponse("Invalid Request Body", "Request body is invalid", HttpStatus.BAD_REQUEST, req, null);
     }
 
     // Handle Bad credentials exception
     @ExceptionHandler(BadCredentialsException.class)
     public ResponseEntity<ApiErrorResponseDTO> handleBackCredentials(BadCredentialsException ex, HttpServletRequest req){
-        return buildResponse(ex.getClass().getSimpleName(), "Email or password is incorrect", HttpStatus.BAD_REQUEST, req, null);
+        return buildResponse("Unauthorized", "Email or password is incorrect", HttpStatus.UNAUTHORIZED, req, null);
+    }
+
+    @ExceptionHandler(DisabledException.class)
+    public ResponseEntity<ApiErrorResponseDTO> handleDisabled(DisabledException ex, HttpServletRequest req) {
+        return buildResponse("Unauthorized", "This account is closed", HttpStatus.UNAUTHORIZED, req, null);
     }
 
     // Handle all other unhandled exceptions (generic exception handler)
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiErrorResponseDTO> handleGeneralException(Exception ex, HttpServletRequest req){
-        return buildResponse(ex.getClass().getSimpleName(), ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR, req, null);
+        return buildResponse("Internal Server Error", "Unexpected error", HttpStatus.INTERNAL_SERVER_ERROR, req, null);
     } 
 
     private ResponseEntity<ApiErrorResponseDTO> buildResponse(String error, String message, HttpStatus status, HttpServletRequest req, Map<String, String> fieldErrors) {

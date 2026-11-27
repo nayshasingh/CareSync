@@ -3,9 +3,11 @@ package com.cts.healthcare_appointment_system.services;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Sort.Direction;
 import org.springframework.http.HttpStatus;
@@ -26,6 +28,10 @@ import com.cts.healthcare_appointment_system.models.User;
 import com.cts.healthcare_appointment_system.repositories.AppointmentRepository;
 import com.cts.healthcare_appointment_system.repositories.AvailabilityRepository;
 import com.cts.healthcare_appointment_system.repositories.UserRepository;
+import com.cts.healthcare_appointment_system.security.AccessGuard;
+import com.cts.healthcare_appointment_system.repositories.spec.AvailabilitySearch;
+import com.cts.healthcare_appointment_system.repositories.spec.AvailabilitySpecifications;
+import com.cts.healthcare_appointment_system.repositories.spec.QuerySorts;
 
 import jakarta.transaction.Transactional;
 import lombok.AllArgsConstructor;
@@ -40,61 +46,44 @@ public class AvailabilityService {
     private final AppointmentRepository appointmentRepo;
     private final UserRepository userRepo;
     private final NotificationService notificationService;
+    private final AccessGuard accessGuard;
+
+    private static final Map<String, String> AVAILABILITY_SORT_FIELDS = Map.of(
+            "timeSlotStart", "timeSlotStart",
+            "timeSlotEnd", "timeSlotEnd",
+            "available", "isAvailable",
+            "availabilityId", "availabilityId");
 
     // GET methods
-    // Get all availabilities 
+    // Get all availabilities
     public ResponseEntity<List<AvailabilityResponseDTO>> getAllAvailabilities(int doctorId, String namePrefix, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, String isAvailable) {
-        List<Availability> availabilities = availabilityRepo.findAll(Sort.by(Direction.ASC, "timeSlotStart"));
+        AvailabilitySearch search = scopeToCaller(new AvailabilitySearch(doctorId, namePrefix, timeSlotStart, timeSlotEnd, isAvailable));
+        List<Availability> availabilities = availabilityRepo.findAll(
+                AvailabilitySpecifications.matching(search),
+                Sort.by(Direction.ASC, "timeSlotStart"));
 
-        availabilities = filterAvailabilities(doctorId, namePrefix, timeSlotStart, timeSlotEnd, isAvailable, availabilities);
-
-        if (availabilities.isEmpty()) {
-            throw new ApiException("No availabilities found", HttpStatus.BAD_REQUEST);
-        }
-
-        return ResponseEntity.status(HttpStatus.OK).body(availabilities.stream().map(AvailabilityResponseDTO::from).toList());
+        return ResponseEntity.ok(availabilities.stream().map(AvailabilityResponseDTO::from).toList());
     }
 
     public ResponseEntity<PageResponseDTO<AvailabilityResponseDTO>> getAvailabilitiesPage(int doctorId, String namePrefix, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, String isAvailable, int page, int size, String sortBy, String sortDir) {
         validatePageRequest(page, size);
+        AvailabilitySearch search = scopeToCaller(new AvailabilitySearch(doctorId, namePrefix, timeSlotStart, timeSlotEnd, isAvailable));
+        Sort sort = QuerySorts.of(sortBy, sortDir, AVAILABILITY_SORT_FIELDS);
 
-        List<Availability> availabilities = availabilityRepo.findAll();
-        availabilities = filterAvailabilities(doctorId, namePrefix, timeSlotStart, timeSlotEnd, isAvailable, availabilities);
-        availabilities = sortAvailabilities(availabilities, sortBy, sortDir);
+        Page<Availability> availabilities = availabilityRepo.findAll(
+                AvailabilitySpecifications.matching(search),
+                PageRequest.of(page, size, sort));
 
-        if (availabilities.isEmpty()) {
-            throw new ApiException("No availabilities found", HttpStatus.BAD_REQUEST);
-        }
-
-        int totalElements = availabilities.size();
-        int totalPages = (int) Math.ceil((double) totalElements / size);
-        int fromIndex = page * size;
-        if (fromIndex >= totalElements) {
-            throw new ApiException("Requested page is out of range", HttpStatus.BAD_REQUEST);
-        }
-
-        int toIndex = Math.min(fromIndex + size, totalElements);
-        List<AvailabilityResponseDTO> content = availabilities.subList(fromIndex, toIndex).stream().map(AvailabilityResponseDTO::from).toList();
-
-        PageResponseDTO<AvailabilityResponseDTO> response = new PageResponseDTO<>(
-                content,
-                page,
-                size,
-                totalElements,
-                totalPages,
-                page == 0,
-                page == totalPages - 1);
-
-        return ResponseEntity.status(HttpStatus.OK).body(response);
+        return ResponseEntity.ok(PageResponseDTO.from(availabilities, AvailabilityResponseDTO::from));
     }
 
     // Get availabilities by id
     public ResponseEntity<AvailabilityResponseDTO> getAllAvailabilityById(int id) {
         Availability availability = availabilityRepo.findById(id).orElse(null);
         if (availability == null) {
-            throw new ApiException("Availability not found with id: " + id, HttpStatus.BAD_REQUEST);
+            throw new ApiException("Availability not found with id: " + id, HttpStatus.NOT_FOUND);
         }
-        return ResponseEntity.status(HttpStatus.OK).body(AvailabilityResponseDTO.from(availability));
+        return ResponseEntity.ok(AvailabilityResponseDTO.from(availability));
     }
 
     // PUT methods
@@ -107,27 +96,27 @@ public class AvailabilityService {
 
         Availability availability = availabilityRepo.findById(availabilityId).orElse(null);
 
-        // Check the availability is correct or not
         if (availability == null) {
-            throw new ApiException("Availability not found with id: " + availabilityId, HttpStatus.BAD_REQUEST);
+            throw new ApiException("Availability not found with id: " + availabilityId, HttpStatus.NOT_FOUND);
         }
+        accessGuard.requireSlotOwner(availability);
+        accessGuard.requireSelf(doctorId);
 
         // Can't update past time slots
         if (availability.getTimeSlotEnd().isBefore(LocalDateTime.now())) {
-            throw new ApiException("Can't update past availability slots", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Can't update past availability slots", HttpStatus.CONFLICT);
         }
 
         // Find the associated doctor (if any)
         User doctor = userRepo.findById(doctorId).orElse(null);
 
         // Check the doctor's correctness
-        if (doctor == null || doctor.getRole() != UserRole.DOCTOR) {
-            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.BAD_REQUEST);
+        if (doctor == null || doctor.getDeletedAt() != null || doctor.getRole() != UserRole.DOCTOR) {
+            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.NOT_FOUND);
         }
 
-        // Check if the correct doctorId is sent with the availability
         if (availability.getDoctor().getUserId() != doctorId) {
-            throw new ApiException("Doctor with id: " + doctorId + " is not associated with availability with id: " + availabilityId, HttpStatus.BAD_REQUEST);
+            throw new ApiException("Doctor with id: " + doctorId + " is not associated with availability with id: " + availabilityId, HttpStatus.FORBIDDEN);
         }
 
         if (timeSlotStart.isAfter(timeSlotEnd)) {
@@ -177,10 +166,10 @@ public class AvailabilityService {
         LocalDateTime timeSlotEnd = dto.getTimeSlotEnd();
 
         // Find the associated doctor (if any)
+        accessGuard.requireSelf(doctorId);
         User doctor = userRepo.findById(doctorId).orElse(null);
-        // Check the doctor's correctness
-        if (doctor == null || doctor.getRole() != UserRole.DOCTOR) {
-            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.BAD_REQUEST);
+        if (doctor == null || doctor.getDeletedAt() != null || doctor.getRole() != UserRole.DOCTOR) {
+            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.NOT_FOUND);
         }
 
         if (timeSlotStart.isAfter(timeSlotEnd)) {
@@ -199,7 +188,7 @@ public class AvailabilityService {
         newAvailability.setTimeSlotEnd(timeSlotEnd);
 
         // Associating the new availability with the doctor
-        doctor.addAvailability(newAvailability);
+        newAvailability.setDoctor(doctor);
 
         // Save both entities
         availabilityRepo.save(newAvailability);
@@ -218,9 +207,10 @@ public class AvailabilityService {
         int slotDurationMinutes = dto.getSlotDurationMinutes();
         int bufferMinutes = dto.getBufferMinutes() == null ? 0 : dto.getBufferMinutes();
 
+        accessGuard.requireSelf(doctorId);
         User doctor = userRepo.findById(doctorId).orElse(null);
-        if (doctor == null || doctor.getRole() != UserRole.DOCTOR) {
-            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.BAD_REQUEST);
+        if (doctor == null || doctor.getDeletedAt() != null || doctor.getRole() != UserRole.DOCTOR) {
+            throw new ApiException("Invalid doctor id: " + doctorId, HttpStatus.NOT_FOUND);
         }
         if (!windowStart.isBefore(windowEnd)) {
             throw new ApiException("Window start must be before window end", HttpStatus.BAD_REQUEST);
@@ -238,7 +228,7 @@ public class AvailabilityService {
                 Availability availability = new Availability();
                 availability.setTimeSlotStart(slotStart);
                 availability.setTimeSlotEnd(slotEnd);
-                doctor.addAvailability(availability);
+                availability.setDoctor(doctor);
                 generatedSlots.add(availability);
             }
 
@@ -246,7 +236,7 @@ public class AvailabilityService {
         }
 
         if (generatedSlots.isEmpty()) {
-            throw new ApiException("No slots generated. The requested window overlaps existing availability.", HttpStatus.BAD_REQUEST);
+            throw new ApiException("No slots generated. The requested window overlaps existing availability.", HttpStatus.CONFLICT);
         }
 
         availabilityRepo.saveAll(generatedSlots);
@@ -264,8 +254,9 @@ public class AvailabilityService {
         // Find the availability with given id
         Availability delAvailability = availabilityRepo.findById(id).orElse(null);
         if (delAvailability == null) {
-            throw new ApiException("Availability not found with id: " + id, HttpStatus.BAD_REQUEST);
+            throw new ApiException("Availability not found with id: " + id, HttpStatus.NOT_FOUND);
         }
+        accessGuard.requireSlotOwner(delAvailability);
 
         // Cancel the associated appointment (if any)
         if (!delAvailability.isAvailable()) {
@@ -312,58 +303,27 @@ public class AvailabilityService {
 
     private void validateNoAvailabilityOverlap(int doctorId, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, Integer excludedAvailabilityId) {
         if (availabilityRepo.existsDoctorAvailabilityOverlap(doctorId, timeSlotStart, timeSlotEnd, excludedAvailabilityId)) {
-            throw new ApiException("Availability slot overlaps", HttpStatus.BAD_REQUEST);
+            throw new ApiException("Availability slot overlaps", HttpStatus.CONFLICT);
         }
     }
 
-    private List<Availability> filterAvailabilities(int doctorId, String namePrefix, LocalDateTime timeSlotStart, LocalDateTime timeSlotEnd, String isAvailable, List<Availability> availabilities) {
-        if (doctorId != 0) {
-            availabilities = availabilities.stream().filter(a -> a.getDoctor().getUserId() == doctorId).toList();
+    public void releaseFutureSlots(int doctorId) {
+        List<Availability> futureSlots = availabilityRepo.findFutureByDoctor(doctorId, LocalDateTime.now());
+        for (Availability slot : futureSlots) {
+            slot.setAvailable(false);
         }
-
-        if (namePrefix != null) {
-            if (!namePrefix.trim().equals("")) {
-                availabilities = availabilities.stream().filter(a -> a.getDoctor().getName().toLowerCase().startsWith(namePrefix.trim().toLowerCase())).toList();
-            }
-        }
-
-        if (isAvailable != null) {
-            if (isAvailable.equalsIgnoreCase("true")) {
-                availabilities = availabilities.stream().filter(a -> a.isAvailable()).toList();
-            } else if (isAvailable.equalsIgnoreCase("false")) {
-                availabilities = availabilities.stream().filter(a -> !a.isAvailable()).toList();
-            } else {
-                throw new ApiException("Invalid availability status: " + isAvailable, HttpStatus.BAD_REQUEST);
-            }
-        }
-
-        if (timeSlotStart != null) {
-            availabilities = availabilities.stream().filter(a -> a.getTimeSlotStart().isAfter(timeSlotStart) || a.getTimeSlotStart().isEqual(timeSlotStart)).toList();
-        }
-
-        if (timeSlotEnd != null) {
-            availabilities = availabilities.stream().filter(a -> a.getTimeSlotEnd().isBefore(timeSlotEnd) || a.getTimeSlotEnd().isEqual(timeSlotEnd)).toList();
-        }
-
-        return availabilities;
+        availabilityRepo.saveAll(futureSlots);
     }
 
-    private List<Availability> sortAvailabilities(List<Availability> availabilities, String sortBy, String sortDir) {
-        Comparator<Availability> comparator = switch (sortBy) {
-            case "timeSlotStart" -> Comparator.comparing(Availability::getTimeSlotStart);
-            case "timeSlotEnd" -> Comparator.comparing(Availability::getTimeSlotEnd);
-            case "available" -> Comparator.comparing(Availability::isAvailable);
-            case "availabilityId" -> Comparator.comparing(Availability::getAvailabilityId);
-            default -> throw new ApiException("Invalid availability sort field: " + sortBy, HttpStatus.BAD_REQUEST);
-        };
-
-        if (sortDir.equalsIgnoreCase("desc")) {
-            comparator = comparator.reversed();
-        } else if (!sortDir.equalsIgnoreCase("asc")) {
-            throw new ApiException("Invalid sort direction: " + sortDir, HttpStatus.BAD_REQUEST);
+    private AvailabilitySearch scopeToCaller(AvailabilitySearch search) {
+        User me = accessGuard.currentUser();
+        if (me.getRole() == UserRole.DOCTOR) {
+            if (search.doctorId() != 0 && search.doctorId() != me.getUserId()) {
+                throw new ApiException("You can only list your own availability", HttpStatus.FORBIDDEN);
+            }
+            return new AvailabilitySearch(me.getUserId(), search.namePrefix(), search.timeSlotStart(), search.timeSlotEnd(), search.isAvailable());
         }
-
-        return availabilities.stream().sorted(comparator).toList();
+        return new AvailabilitySearch(search.doctorId(), search.namePrefix(), search.timeSlotStart(), search.timeSlotEnd(), "true");
     }
 
     private void validatePageRequest(int page, int size) {

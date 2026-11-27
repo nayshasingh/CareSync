@@ -19,7 +19,9 @@ import org.springframework.http.ResponseEntity;
 import com.cts.healthcare_appointment_system.dto.NotificationLogResponseDTO;
 import com.cts.healthcare_appointment_system.enums.NotificationStatus;
 import com.cts.healthcare_appointment_system.models.NotificationLog;
+import com.cts.healthcare_appointment_system.models.User;
 import com.cts.healthcare_appointment_system.repositories.NotificationLogRepository;
+import com.cts.healthcare_appointment_system.security.AccessGuard;
 import com.cts.healthcare_appointment_system.services.NotificationLogService;
 
 @ExtendWith(MockitoExtension.class)
@@ -27,6 +29,9 @@ public class NotificationLogServiceTest {
 
     @Mock
     private NotificationLogRepository notificationLogRepo;
+
+    @Mock
+    private AccessGuard accessGuard;
 
     @InjectMocks
     private NotificationLogService notificationLogService;
@@ -68,12 +73,15 @@ public class NotificationLogServiceTest {
         notificationLog.setStatus(NotificationStatus.SENT);
         notificationLog.setCreatedAt(LocalDateTime.now());
 
-        when(notificationLogRepo.findByStatus(NotificationStatus.SENT)).thenReturn(List.of(notificationLog));
+        User caller = new User();
+        caller.setEmail("patient@example.com");
+        when(accessGuard.currentUser()).thenReturn(caller);
+        when(notificationLogRepo.findByReceiverEmail("patient@example.com")).thenReturn(List.of(notificationLog));
 
         ResponseEntity<List<NotificationLogResponseDTO>> response = notificationLogService.getNotificationLogs(null, "sent");
 
         assertEquals(1, response.getBody().size());
         assertEquals(NotificationStatus.SENT, response.getBody().get(0).getStatus());
-        verify(notificationLogRepo).findByStatus(NotificationStatus.SENT);
+        verify(notificationLogRepo).findByReceiverEmail("patient@example.com");
     }
 }

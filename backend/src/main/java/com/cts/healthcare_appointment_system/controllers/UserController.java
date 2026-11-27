@@ -12,8 +12,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.cts.healthcare_appointment_system.dto.ChangePasswordDTO;
+import com.cts.healthcare_appointment_system.dto.ForgotPasswordDTO;
 import com.cts.healthcare_appointment_system.dto.JwtDTO;
+import com.cts.healthcare_appointment_system.dto.MessageResponseDTO;
+import com.cts.healthcare_appointment_system.dto.ResetPasswordDTO;
 import com.cts.healthcare_appointment_system.dto.UserDTO;
 import com.cts.healthcare_appointment_system.dto.UserLoginDTO;
 import com.cts.healthcare_appointment_system.dto.UserResponseDTO;
@@ -66,10 +68,14 @@ public class UserController {
     	return userService.changeUserDetails(userUpdateDTO);
     }
 
-    // Forgot password
-    @PutMapping("/change-password")
-    public ResponseEntity<UserResponseDTO> changePassword(@Valid @RequestBody ChangePasswordDTO dto){
-        return userService.changeUserPassword(dto);
+    @PostMapping("/forgot-password")
+    public ResponseEntity<MessageResponseDTO> forgotPassword(@Valid @RequestBody ForgotPasswordDTO dto) {
+        return userService.requestPasswordReset(dto);
+    }
+
+    @PostMapping("/reset-password")
+    public ResponseEntity<MessageResponseDTO> resetPassword(@Valid @RequestBody ResetPasswordDTO dto) {
+        return userService.resetPassword(dto);
     }
     
     //Delete user by id

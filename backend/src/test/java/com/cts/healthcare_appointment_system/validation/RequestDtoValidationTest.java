@@ -33,7 +33,8 @@ public class RequestDtoValidationTest {
                 0,
                 -1,
                 LocalDateTime.now().plusHours(1),
-                LocalDateTime.now().plusHours(2));
+                LocalDateTime.now().plusHours(2),
+                null);
 
         Set<ConstraintViolation<AppointmentDTO>> violations = validator.validate(dto);
 
