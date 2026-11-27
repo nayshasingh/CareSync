@@ -31,9 +31,15 @@ export class ProfileComponent implements OnInit{
   user = signal<User | null>(null);
   appointments = signal<Appointment[]>([]);
   editProfile = signal(false);
-  pagedAppointments = signal<Appointment[]>([]);
   pageSize = signal<number>(10);
   currentPage = signal<number>(0);
+  totalAppointments = signal<number>(0);
+  private appointmentFilters = {
+    status: '',
+    patientName: '',
+    doctorName: '',
+    appointmentId: ''
+  };
 
   userId = input.required<string>();
 
@@ -58,8 +64,9 @@ export class ProfileComponent implements OnInit{
       validators: [Validators.required, Validators.minLength(2), this.validationService.noWhiteSpaceMinLengthValidator(2)]
     }),
     password : new FormControl('', {
-      validators: [Validators.required, Validators.minLength(8), Validators.maxLength(20), this.validationService.noWhiteSpaceMinLengthValidator(8)]
+      validators: [Validators.pattern(/^$|^(?=.*[A-Za-z])(?=.*\d)(?=.*[@#$%^&+=!])[A-Za-z\d@#$%^&+=!]{8,20}$/)]
     }),
+    currentPassword : new FormControl(''),
     phone : new FormControl('', {
       validators: [Validators.required, Validators.pattern("\\d{10}")]
     })
@@ -68,16 +75,15 @@ export class ProfileComponent implements OnInit{
   // Fetching the details of the user, whose profile is visited, and fetching the corresponding appointments of that user
   constructor() {
       effect(() => {
-        this.authService.getUserById(this.userId())?.subscribe({
+        const userId = this.userId();
+        this.appointmentFilters = { status: '', patientName: '', doctorName: '', appointmentId: '' };
+        this.filterForm.reset(this.appointmentFilters);
+        this.authService.getUserById(userId)?.subscribe({
           next: (user) => {
             this.user.set(user);
             if(this.user() != null){
-              this.appointmentService.getAppointmentByUserId(this.user()!.userId, this.user()!.role, this.filterForm.controls.status.value!, this.filterForm.controls.patientName.value!, this.filterForm.controls.doctorName.value!).subscribe({
-                next: (appointments) => {
-                  this.appointments.set(appointments)
-                },
-                error: (err) => console.log(err)
-              })
+              this.currentPage.set(0);
+              this.loadAppointments();
             }
           },
           error: (err) =>{
@@ -94,11 +100,6 @@ export class ProfileComponent implements OnInit{
         }
       })
 
-      // Whenever the apppointments array changes, update the paged appointments
-      effect(() => {
-        this.appointments()
-        this.updatePagedAppointments();
-      })
   }
 
   // Fetch the details of the currently logged in user
@@ -108,16 +109,51 @@ export class ProfileComponent implements OnInit{
     });
   }
 
-  // Update the appointments data, for pagination
-  updatePagedAppointments(){
-    const startIndex = this.currentPage() * this.pageSize();
-    const endIndex = startIndex + this.pageSize();
-    this.pagedAppointments.set(this.appointments().slice(startIndex, endIndex));
+  loadAppointments(){
+    const user = this.user();
+    if(user == null){
+      return;
+    }
+
+    const appointmentId = this.appointmentFilters.appointmentId;
+    if(appointmentId != '' && !/^\d+$/.test(appointmentId)){
+      this.appointments.set([]);
+      this.totalAppointments.set(0);
+      this.toastr.error("Appointment id must be a number", "Invalid filter");
+      return;
+    }
+
+    this.appointmentService.getAppointmentPage({
+      userId: user.userId,
+      role: user.role,
+      status: this.appointmentFilters.status,
+      patientName: this.appointmentFilters.patientName,
+      doctorName: this.appointmentFilters.doctorName,
+      appointmentId,
+      page: this.currentPage(),
+      size: this.pageSize()
+    }).subscribe({
+      next: (page) => {
+        if(page.content.length === 0 && page.page > 0){
+          this.currentPage.set(page.page - 1);
+          this.loadAppointments();
+          return;
+        }
+        this.appointments.set(page.content);
+        this.totalAppointments.set(page.totalElements);
+      },
+      error: (err) => {
+        this.appointments.set([]);
+        this.totalAppointments.set(0);
+        console.log(err);
+      }
+    })
   }
+
   onPageChange(event: PageEvent){
     this.pageSize.set(event.pageSize);
     this.currentPage.set(event.pageIndex);
-    this.updatePagedAppointments();
+    this.loadAppointments();
   }
 
   // To check the profile belongs to the currently logged in user, or not
@@ -138,34 +174,22 @@ export class ProfileComponent implements OnInit{
     return this.editProfileForm.controls.phone.touched && this.editProfileForm.controls.phone.invalid;
   }
 
-  // Get appointments by user id
   onFilterSubmit(){
-
-    // Make the API call
-    this.appointmentService.getAppointmentByUserId(this.user()!.userId, this.user()!.role, this.filterForm.controls.status.value!, this.filterForm.controls.patientName.value!.trim(), this.filterForm.controls.doctorName.value!.trim()).subscribe({
-      next: (appointments) => {
-        let appointmentWithId: Appointment | undefined;
-        const appointmentId = this.filterForm.controls.appointmentId.value!.trim();
-        
-        // Filter appointment based on id, if provided
-        if(appointmentId != ''){
-          appointmentWithId = appointments.find((a) => a.appointmentId == appointmentId);
-        }
-
-        // If some value for id is entered
-        if(appointmentId != ''){
-          if(appointmentWithId)   // if any appointment found with that id
-            this.appointments.set([appointmentWithId])
-          else   // else set empty array
-            this.appointments.set([])
-        }else{
-          this.appointments.set(appointments);  
-        }
-      },
-      error: (err) => {
-        this.appointments.set([])
-      }
-    })
+    const appointmentId = this.filterForm.controls.appointmentId.value?.trim() ?? '';
+    if(appointmentId != '' && !/^\d+$/.test(appointmentId)){
+      this.appointments.set([]);
+      this.totalAppointments.set(0);
+      this.toastr.error("Appointment id must be a number", "Invalid filter");
+      return;
+    }
+    this.appointmentFilters = {
+      status: this.filterForm.controls.status.value ?? '',
+      patientName: this.filterForm.controls.patientName.value?.trim() ?? '',
+      doctorName: this.filterForm.controls.doctorName.value?.trim() ?? '',
+      appointmentId
+    };
+    this.currentPage.set(0);
+    this.loadAppointments();
   }
 
   // Cancel an appointment
@@ -176,12 +200,9 @@ export class ProfileComponent implements OnInit{
     if(toCancel){
       // Make API call
       this.appointmentService.cancelAppointment(id).subscribe({
-        next: (res) => {
+        next: () => {
           this.toastr.success("Appointment cancelled successfully!", "Cancelled")
-          // Traversing through the list, if the id matches, changing the status and returning it
-          this.appointments.update((ap) => ap.map((a) => {
-            return a.appointmentId == id ? {...a, status: 'CANCELLED'}: a;
-          }))
+          this.loadAppointments();
         },
         error: (err) => {
           this.toastr.error(err.error.message, "Cancellation Failed");
@@ -195,12 +216,9 @@ export class ProfileComponent implements OnInit{
 
     // Make API call
     this.appointmentService.completeAppointment(id).subscribe({
-      next: (res) => {
+        next: () => {
         this.toastr.success("Appointment completed successfully!", "Completed")
-        // Traversing through the list, if the id matches, changing the status and returning it
-        this.appointments.update((ap) => ap.map((a) => {
-          return a.appointmentId == id ? {...a, status: 'COMPLETED'}: a;
-        }))
+        this.loadAppointments();
       },
       error: (err) => {
         this.toastr.error(err.error.message, "Completion Failed");
@@ -210,7 +228,6 @@ export class ProfileComponent implements OnInit{
 
   // Show edit profile form
   onEditProfile(){
-    this.toastr.info("If you don't want to change your password, type your existing password.", "Password")
     this.editProfile.set(true);
   }
 
@@ -226,11 +243,20 @@ export class ProfileComponent implements OnInit{
     if(this.editProfileForm.valid){
 
       // Request body to be sent
+      const newPassword = this.editProfileForm.controls.password.value?.trim() ?? '';
+      const currentPassword = this.editProfileForm.controls.currentPassword.value?.trim() ?? '';
+      if(newPassword != '' && currentPassword == ''){
+        this.toastr.error("Enter your current password to set a new one", "Password");
+        return;
+      }
       const data: UserData = {
         userId: this.currentLoggedInUser()!.userId,
         name: this.editProfileForm.controls.name.value!.trim(),
-        password: this.editProfileForm.controls.password.value!.trim(),
         phone: this.editProfileForm.controls.phone.value!,
+      }
+      if(newPassword != ''){
+        data.password = newPassword;
+        data.currentPassword = currentPassword;
       }
 
       // Make the API call

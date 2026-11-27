@@ -9,7 +9,6 @@ import { Router } from '@angular/router';
 import { ToastrService } from 'ngx-toastr';
 import { ToastManagerService } from '../../services/toastr.service';
 import { ValidationService } from '../../services/validation.service';
-import { ChangeUserPassword } from '../models/ChnageUserPassword';
 import { UserApiService } from '../../services/userapi.service';
 
 @Component({
@@ -22,6 +21,7 @@ export class ChangepasswordComponent {
   hidePassword = signal(true);
   confirmHidePassword = signal(true);
   isLoading = signal(false);
+  resetRequested = signal(false);
   
   route = inject(Router);
   toastr = inject(ToastrService);
@@ -34,6 +34,7 @@ export class ChangepasswordComponent {
     email: new FormControl('', {
       validators: [Validators.required, Validators.email]
     }),
+    token: new FormControl(''),
     password: new FormControl('', {
       validators: [Validators.required, Validators.minLength(8), Validators.maxLength(20), Validators.pattern("^(?=.*[A-Za-z])(?=.*\\d)(?=.*[@#$%^&+=!])[A-Za-z\\d@#$%^&+=!]{8,20}$"), this.validatorService.noWhiteSpaceMinLengthValidator(8)],
     }),
@@ -59,34 +60,42 @@ export class ChangepasswordComponent {
 
   // Submit the change password data
   async onSubmit(){
-    this.form.markAllAsTouched();
-    if(this.form.valid && !this.isConfirmPasswordInvalid){
-      this.isLoading.set(true);
-
-      // Request body to be sent
-      const body: ChangeUserPassword = {
-        email: this.form.controls.email.value!.trim().toLowerCase(),
-        newPassword: this.form.controls.password.value!.trim()
+    if(!this.resetRequested()){
+      this.form.controls.email.markAsTouched();
+      if(this.form.controls.email.invalid){
+        return;
       }
-      
+      this.isLoading.set(true);
       try{
-        // Make the API call
-        const data = await this.userService.changeUserPassword(body);
-        this.form.reset();
-
-        this.toastManagerService.setRedirectToLoginMessage(`Hi, ${data.name}, please log in with your updated password`);
-
-        this.route.navigate(["/login"], {replaceUrl: true})
+        const data = await this.userService.requestPasswordReset(this.form.controls.email.value!.trim().toLowerCase());
+        this.resetRequested.set(true);
+        this.toastr.success(data.message, "Check your email");
       }catch(err: any){
-          // If server is not running, sending meaningful error message
-          if(err.error.message){
-            this.toastr.error(err.error.message, err.error.error);
-          }else{
-            this.toastr.error("Something went wrong, please try again later", "Error")
-          }
+        this.toastr.error(err?.error?.message ?? "Something went wrong, please try again later", "Error");
       }finally{
         this.isLoading.set(false);
       }
+      return;
+    }
+
+    this.form.markAllAsTouched();
+    if(this.form.controls.token.value?.trim() == ''){
+      this.toastr.error("Enter the reset token from your email", "Token");
+      return;
+    }
+    if(this.form.controls.password.invalid || this.isConfirmPasswordInvalid){
+      return;
+    }
+    this.isLoading.set(true);
+    try{
+      const data = await this.userService.resetPassword(this.form.controls.token.value!.trim(), this.form.controls.password.value!.trim());
+      this.form.reset();
+      this.toastManagerService.setRedirectToLoginMessage(data.message);
+      this.route.navigate(["/login"], {replaceUrl: true});
+    }catch(err: any){
+      this.toastr.error(err?.error?.message ?? "Something went wrong, please try again later", "Error");
+    }finally{
+      this.isLoading.set(false);
     }
   }
 

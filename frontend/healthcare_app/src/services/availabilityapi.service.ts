@@ -3,6 +3,7 @@ import { AuthApiService } from "./authapi.service";
 import { HttpClient, HttpHeaders } from "@angular/common/http";
 import { AvailabilityData } from "../app/models/AvailabilityData";
 import { Availability } from "../app/models/Availability";
+import { PageResponse } from "../app/models/PageResponse";
 import { BASE_URLS } from "../environment/environment";
 
 @Injectable({providedIn: 'root'})
@@ -12,44 +13,44 @@ export class AvailabilityApiService{
     private httpClient = inject(HttpClient);
     private authService = inject(AuthApiService);
 
-    // Get all availabilities of a doctor by doctor id
-    // GET http://localhost:9090/availabilities?doctorId={id}
-    getAvailabilitiesByDoctorId(doctorId: string){
+    getAvailabilityPage(query: {
+        doctorId?: string,
+        doctorName?: string | null,
+        timeSlotStart?: string | null,
+        timeSlotEnd?: string | null,
+        availableOnly: boolean,
+        page: number,
+        size: number
+    }){
         const jwtToken = this.authService.getToken()
         const authHeader = new HttpHeaders({ 'Authorization': `Bearer ${jwtToken}` });
 
-        return this.httpClient.get<Availability[]>(
-            `${this.BASE_URL}`,
+        let params: Record<string, string> = {
+            page: String(query.page),
+            size: String(query.size),
+            sortBy: 'timeSlotStart',
+            sortDir: 'asc'
+        };
+        if(query.doctorId){
+            params = {...params, doctorId: query.doctorId}
+        }
+        if(query.doctorName){
+            params = {...params, namePrefix: query.doctorName}
+        }
+        if(query.timeSlotStart){
+            params = {...params, timeSlotStart: query.timeSlotStart}
+        }
+        if(query.timeSlotEnd){
+            params = {...params, timeSlotEnd: query.timeSlotEnd}
+        }
+        if(query.availableOnly){
+            params = {...params, isAvailable: 'true'}
+        }
+
+        return this.httpClient.get<PageResponse<Availability>>(
+            `${this.BASE_URL}/page`,
             {
-                params: {doctorId: doctorId},
-                headers: authHeader
-            }
-        )
-    }
-
-    // Get all available availabilities
-    // GET http://localhost:9090/availabilities?isAvailable=true&params
-    getAvailabilities(doctorName: string | null, timeSlotStart: string | null, timeSlotEnd: string | null){
-        const jwtToken = this.authService.getToken()
-        const authHeader = new HttpHeaders({ 'Authorization': `Bearer ${jwtToken}` });
-
-        // Filter availabilities query params
-        let params = {}
-        if(doctorName){
-            params = {...params, namePrefix: doctorName}
-        }
-        if(timeSlotStart){
-            params = {...params, timeSlotStart}
-        }
-        if(timeSlotEnd){
-            params = {...params, timeSlotEnd}
-        }
-
-        params = {...params, isAvailable: "true"}
-        return this.httpClient.get<Availability[]>(
-            `${this.BASE_URL}`,
-            {
-                params: params,
+                params,
                 headers: authHeader
             }
         )

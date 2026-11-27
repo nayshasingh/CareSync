@@ -1,6 +1,5 @@
-import { Component, effect, inject, OnInit, signal } from '@angular/core';
+import { Component, inject, OnInit, signal } from '@angular/core';
 import { AuthApiService } from '../../services/authapi.service';
-import { HttpClient } from '@angular/common/http';
 import { AvailabilityApiService } from '../../services/availabilityapi.service';
 import { AvailabilityComponent } from '../availability/availability.component';
 import {MatInputModule} from '@angular/material/input';
@@ -26,14 +25,19 @@ export class AvailabilitiesComponent implements OnInit{
   availabilities = signal<Availability[]>([]);
   formSubmitted = signal(false);
 
-  pagedAvailabilities = signal<Availability[]>([]);
   pageSize = signal<number>(10);
   currentPage = signal<number>(0);
+  totalAvailabilities = signal<number>(0);
+  availabilityFiltersApplied = signal(false);
+  private availabilityFilters = {
+    doctorName: '',
+    timeSlotStart: '',
+    timeSlotEnd: ''
+  };
 
   authService = inject(AuthApiService);
   availabilityService = inject(AvailabilityApiService);
   appointmentService = inject(AppointmentApiService);
-  httpClient = inject(HttpClient);
   toastr = inject(ToastrService);
 
   // Create availability form
@@ -53,54 +57,52 @@ export class AvailabilitiesComponent implements OnInit{
     timeSlotEnd: new FormControl(''),
   })
 
-  constructor(){
-    // Whenever the apppointments array changes, update the paged appointments
-    effect(() => {
-      this.availabilities()
-      this.updatePagedAvailabilities();
-    })
-  }
-
-  // Set the current logged in user and fetch all the availabilities based on their ROLE
-  // If, ROLE is DOCTOR, only fetch his/her slots
-  // Else, Fetch all the 'available' slots
   ngOnInit(): void {
     this.authService.user$.subscribe((user) =>{
       this.currentLoggedInUser.set(user);
-      if(this.currentLoggedInUser() != null && this.currentLoggedInUser()!.role == 'DOCTOR'){
-        this.availabilityService.getAvailabilitiesByDoctorId(this.currentLoggedInUser()!.userId).subscribe({
-          next: (data) => {
-            this.availabilities.set(data);
-          },
-          error: (err) =>{
-            console.log(err);
-          }
-        })
-      }
-
-      else if(this.currentLoggedInUser() != null && this.currentLoggedInUser()!.role == 'PATIENT'){
-        this.availabilityService.getAvailabilities(null, null, null).subscribe({
-          next: (data) => {
-            this.availabilities.set(data);
-          },
-          error: (err) =>{
-            console.log(err);
-          }
-        })
+      if(user != null){
+        this.currentPage.set(0);
+        this.loadAvailabilities();
       }
     })
   }
 
-  // For pagination, show only a chunk of appointments, based on page number
-  updatePagedAvailabilities(){
-    const startIndex = this.currentPage() * this.pageSize();
-    const endIndex = startIndex + this.pageSize();
-    this.pagedAvailabilities.set(this.availabilities().slice(startIndex, endIndex));
+  loadAvailabilities(){
+    const user = this.currentLoggedInUser();
+    if(user == null){
+      return;
+    }
+
+    this.availabilityService.getAvailabilityPage({
+      doctorId: user.role === 'DOCTOR' ? user.userId : undefined,
+      doctorName: this.availabilityFilters.doctorName,
+      timeSlotStart: this.availabilityFilters.timeSlotStart,
+      timeSlotEnd: this.availabilityFilters.timeSlotEnd,
+      availableOnly: user.role === 'PATIENT' || this.availabilityFiltersApplied(),
+      page: this.currentPage(),
+      size: this.pageSize()
+    }).subscribe({
+      next: (page) => {
+        if(page.content.length === 0 && page.page > 0){
+          this.currentPage.set(page.page - 1);
+          this.loadAvailabilities();
+          return;
+        }
+        this.availabilities.set(page.content);
+        this.totalAvailabilities.set(page.totalElements);
+      },
+      error: (err) => {
+        this.availabilities.set([]);
+        this.totalAvailabilities.set(0);
+        console.log(err);
+      }
+    })
   }
+
   onPageChange(event: PageEvent){
     this.pageSize.set(event.pageSize);
     this.currentPage.set(event.pageIndex);
-    this.updatePagedAvailabilities();
+    this.loadAvailabilities();
   }
 
 
@@ -135,9 +137,9 @@ export class AvailabilitiesComponent implements OnInit{
 
       // Make the API call
       this.availabilityService.createAvailability(data).subscribe({
-        next: (res) => {
-          // Getting the newly created slot, and adding it in the array
-          this.availabilities.set([res, ...this.availabilities()]);
+        next: () => {
+          this.currentPage.set(0);
+          this.loadAvailabilities();
           this.toastr.success("Availability slot created successfully", "Created")
           this.availabilityForm.reset();
           // This part is required, as we set the initital values as '', and written the logic in the getter based on it
@@ -171,14 +173,13 @@ export class AvailabilitiesComponent implements OnInit{
       doctorId: data.doctorId,
       timeSlotStart: data.timeSlotStart,
       timeSlotEnd: data.timeSlotEnd,
+      availabilityId: data.availabilityId
     }
 
     // Make the API call
     this.appointmentService.bookAppointment(appointmentData).subscribe({
       next: (res) => {
-        this.availabilities.update(av => av.map(a => {
-          return a.availabilityId == data.availabilityId ? {...a, available: false}: a;
-        }));
+        this.loadAvailabilities();
         this.toastr.success(`New appointment booked with id: ${res.appointmentId}`, "Appointment Booked")
       },
       error: (err) => {
@@ -198,11 +199,8 @@ export class AvailabilitiesComponent implements OnInit{
 
     // Make the API call
     this.availabilityService.editAvailability(editAvailabilityData).subscribe({
-      next: (res) => {
-        this.availabilities.update(av => av.map(a => {
-          return a.availabilityId == res.availabilityId ? {...a, timeSlotStart: res.timeSlotStart, timeSlotEnd : res.timeSlotEnd}: a;
-        }))
-
+      next: () => {
+        this.loadAvailabilities();
         this.toastr.success("Availability slot updated successfully!", "Updated")
       }, 
       error: (err) => {
@@ -229,11 +227,8 @@ export class AvailabilitiesComponent implements OnInit{
     if(confirmDelete){
       // Make the APi call
       this.availabilityService.deleteAvailabilityById(id).subscribe({
-        next: (res) => {
-          const updatedList = this.availabilities().filter((a) => a.availabilityId != res.availabilityId);
-
-          this.availabilities.set(updatedList);
-
+        next: () => {
+          this.loadAvailabilities();
           this.toastr.success("Availability slot deleted successfully!", "Deleted")
         },
         error: (err) => {
@@ -243,23 +238,15 @@ export class AvailabilitiesComponent implements OnInit{
     }
   }
 
-  // Filter availabilities
   onFilterSubmit(){
-    
-    // Fetch the params, based on which filtering will be done
-    const doctorName = this.filterAvailabilityForm.controls.doctorName.value!.trim();
-    const timeSlotStart = this.filterAvailabilityForm.controls.timeSlotStart.value;
-    const timeSlotEnd = this.filterAvailabilityForm.controls.timeSlotEnd.value;
-
-    // Make the API call
-    this.availabilityService.getAvailabilities(doctorName, timeSlotStart, timeSlotEnd).subscribe({
-      next: (res) => {
-        this.availabilities.set(res);
-      },
-      error: (err) => {
-        this.availabilities.set([]);
-      }
-    })
+    this.availabilityFilters = {
+      doctorName: this.filterAvailabilityForm.controls.doctorName.value?.trim() ?? '',
+      timeSlotStart: this.filterAvailabilityForm.controls.timeSlotStart.value ?? '',
+      timeSlotEnd: this.filterAvailabilityForm.controls.timeSlotEnd.value ?? ''
+    };
+    this.availabilityFiltersApplied.set(true);
+    this.currentPage.set(0);
+    this.loadAvailabilities();
   }
 
 }

@@ -4,7 +4,11 @@
 
     @if(!isEditing()){
         <div class="top-availability">
-        <a [routerLink]="['../users/', availability().doctor.userId]" routerLinkActive="router-link-active" >{{availability().doctor.name | titlecase}}</a>
+        @if(userRole() === 'DOCTOR'){
+            <a [routerLink]="['../users/', availability().doctor.userId]">{{availability().doctor.name | titlecase}}</a>
+        }@else {
+            <p>{{availability().doctor.name | titlecase}}</p>
+        }
         <p>{{availability().timeSlotStart | date:'short'}}</p>
         <span><i class="fa-solid fa-arrow-right"></i></span>
         <p>{{availability().timeSlotEnd | date:'short'}}</p>

@@ -3,6 +3,7 @@ import { inject, Injectable } from "@angular/core";
 import { AuthApiService } from "./authapi.service";
 import { AppointmentData } from "../app/models/AppointmentData";
 import { Appointment } from "../app/models/Appointment";
+import { PageResponse } from "../app/models/PageResponse";
 import { BASE_URLS } from "../environment/environment";
 
 @Injectable({providedIn: 'root'})
@@ -26,30 +27,45 @@ export class AppointmentApiService{
         )
     }
 
-    // GET appointments by user id
-    // GET http://localhost:9090/appointments?params
-    getAppointmentByUserId(userId: string, role: string, status: string, patientName: string, doctorName: string){
+    // One page of appointments for a user, filtered and sorted in the database
+    getAppointmentPage(query: {
+        userId: string,
+        role: string,
+        status: string,
+        patientName: string,
+        doctorName: string,
+        appointmentId: string,
+        page: number,
+        size: number
+    }){
         const jwtToken = this.authService.getToken()
         const authHeader = new HttpHeaders({ 'Authorization': `Bearer ${jwtToken}` });
 
-        // For filtering the appointments, set query params
-        let params = {};
-        if(role === 'PATIENT'){
-            params = {patientId: userId}
+        let params: Record<string, string> = {
+            page: String(query.page),
+            size: String(query.size),
+            sortBy: 'timeSlotStart',
+            sortDir: 'desc'
+        };
+        if(query.role === 'PATIENT'){
+            params = {...params, patientId: query.userId}
         }else{
-            params = {doctorId: userId}
+            params = {...params, doctorId: query.userId}
         }
-        if(status != ''){
-            params = {...params, status}
+        if(query.status != ''){
+            params = {...params, status: query.status}
         }
-        if(patientName != ''){
-            params = {...params, patientName}
+        if(query.patientName != ''){
+            params = {...params, patientName: query.patientName}
         }
-        if(doctorName != ''){
-            params = {...params, doctorName}
+        if(query.doctorName != ''){
+            params = {...params, doctorName: query.doctorName}
         }
-        return this.httpClient.get<Appointment[]>(
-            `${this.BASE_URL}`,
+        if(query.appointmentId != ''){
+            params = {...params, appointmentId: query.appointmentId}
+        }
+        return this.httpClient.get<PageResponse<Appointment>>(
+            `${this.BASE_URL}/page`,
             {
                 params,
                 headers: authHeader

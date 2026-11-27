@@ -4,7 +4,6 @@ import { AuthApiService } from "./authapi.service";
 import { UserData } from "../app/models/UserData";
 import { User } from "../app/models/User";
 import { BASE_URLS } from "../environment/environment";
-import { ChangeUserPassword } from "../app/models/ChnageUserPassword";
 import { firstValueFrom } from "rxjs";
 
 @Injectable({providedIn: 'root'})
@@ -40,14 +39,17 @@ export class UserApiService{
         )
     }
 
-    // Change password of an user
-    // PUT http://localhost:9090/users/change-password
-    changeUserPassword(data: ChangeUserPassword){
-        const response = this.httpClient.put<User>(
-            `${this.BASE_URL}/change-password`,
-            data
-        )
+    requestPasswordReset(email: string){
+        return firstValueFrom(this.httpClient.post<{message: string}>(
+            `${this.BASE_URL}/forgot-password`,
+            { email }
+        ));
+    }
 
-        return firstValueFrom(response);
+    resetPassword(token: string, newPassword: string){
+        return firstValueFrom(this.httpClient.post<{message: string}>(
+            `${this.BASE_URL}/reset-password`,
+            { token, newPassword }
+        ));
     }
 }
