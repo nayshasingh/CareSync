@@ -46,8 +46,8 @@
 ## Backend Highlights
 
 - **Layered Spring Boot API**: Controllers, services, repositories, DTOs, and centralized exception handling keep responsibilities clear.
-- **JWT Security and RBAC**: JWT authentication protects APIs, with role-based access for patient and doctor workflows.
-- **Scheduling Rules**: Appointment booking, rescheduling, cancellation, overlap prevention, and bulk availability generation are handled in the service layer.
+- **JWT Security and ownership**: A configured signing key authenticates requests. Role checks decide which actions exist, and the caller must own the user, appointment, slot, or consultation being changed.
+- **Scheduling Rules**: Booking locks the availability row. One booked appointment is allowed per slot. Overlap checks, reschedule, cancel, and bulk slot generation stay in the service layer.
 - **Database Reliability**: Flyway manages versioned schema changes for users, appointments, consultations, availabilities, audit logs, and notification logs.
 - **Operational Readiness**: Docker Compose starts MySQL, Mailpit, and the backend for local development.
 - **Test Coverage**: Unit and MVC tests cover users, validation, security authorization, notification logging, and scheduling rules.
@@ -104,6 +104,10 @@ cp .env.example .env
 docker compose up --build
 ```
 
+Set `JWT_SECRET` in `.env` to a private value of at least 32 characters before sharing a deployment. The example value is for local development only.
+
+The Angular app reads API roots from `frontend/healthcare_app/src/environment/environment.ts`. Those defaults point at `http://localhost:8080`. Start the UI from `frontend/healthcare_app` with `npm start`. Forgot-password asks for an email, then for the token shown in Mailpit.
+
 The backend reads configuration from environment variables and applies Flyway migrations from `backend/src/main/resources/db/migration`.
 
 Useful local URLs:
@@ -111,8 +115,6 @@ Useful local URLs:
 | Tool | URL |
 | ---- | --- |
 | Backend API | `http://localhost:8080` |
-| Swagger UI | `http://localhost:8080/swagger-ui.html` |
-| Actuator Health | `http://localhost:8080/actuator/health` |
 | Mailpit Inbox | `http://localhost:8025` |
 | MySQL | `localhost:3306` |
 
@@ -130,7 +132,7 @@ Useful local URLs:
   - MySQL for data persistence.
   - Flyway migrations maintain repeatable schema evolution.
 - **Notifications**:
-  - CRON jobs integrated for email automation.
+  - A minute job closes availability whose end time has passed. An hourly job sends one reminder for each booked visit starting within two hours. Doctors mark visits completed.
   - Email delivery attempts are stored for traceability.
 - **Testing**:
   - Focused service and controller tests validate business rules, security rules, and error handling.
@@ -177,18 +179,21 @@ flowchart TD
 
 ## Backend API Endpoints
 
-The backend also exposes interactive API documentation through Swagger UI at `http://localhost:8080/swagger-ui.html`.
+Every route below requires a JWT except register, login, forgot-password, and reset-password. Swagger UI and the actuator are not public.
 
 ### 1. User Management
 
 | Endpoint          | Method | Description                   |
 | ----------------- | ------ | ----------------------------- |
-| `/users`          | GET    | Fetch all users               |
-| `/users/{id}`     | GET    | Fetch user by ID              |
-| `/users/register` | POST   | Register a new user           |
-| `/users/login`    | POST   | Authenticate an existing user |
-| `/users`          | PUT    | Update user profile           |
-| `/users/{id}`     | DELETE | Delete user by ID             |
+| `/users`          | GET    | Fetch the signed-in user      |
+| `/users/{id}`     | GET    | Fetch that user when the id is the caller |
+| `/users/email/{email}` | GET | Fetch the caller by their own email |
+| `/users/register` | POST   | Register a new user. Returns 201 |
+| `/users/login`    | POST   | Authenticate. Wrong password returns 401 |
+| `/users/forgot-password` | POST | Email a 30-minute reset token. Always returns the same message |
+| `/users/reset-password` | POST | Set a new password with that token |
+| `/users`          | PUT    | Update the caller's name and phone. A new password also requires the current password |
+| `/users/{id}`     | DELETE | Close the caller's account. Booked visits are cancelled and the row is retained |
 
 ---
 
@@ -196,13 +201,13 @@ The backend also exposes interactive API documentation through Swagger UI at `ht
 
 | Endpoint                      | Method | Description                   |
 | ----------------------------- | ------ | ----------------------------- |
-| `/appointments`               | GET    | Fetch all appointments        |
-| `/appointments/{id}`          | GET    | Fetch appointment by ID       |
-| `/appointments`               | POST   | Create a new appointment      |
-| `/appointments/cancel/{id}`   | PUT    | Cancel an appointment         |
-| `/appointments/complete/{id}` | PUT    | Mark appointment as completed |
-| `/appointments/reschedule`    | PUT    | Reschedule an appointment     |
-| `/appointments/page`          | GET    | Fetch paginated appointments  |
+| `/appointments`               | GET    | List the caller's appointments. Patients are scoped to themselves. Doctors are scoped to themselves |
+| `/appointments/page`          | GET    | Same filters, one database page |
+| `/appointments/{id}`          | GET    | Fetch one appointment when the caller is its patient or doctor |
+| `/appointments`               | POST   | Patient books their own visit against an availability id. Returns 201. A taken slot or overlap returns 409 |
+| `/appointments/cancel/{id}`   | PUT    | The patient cancels |
+| `/appointments/complete/{id}` | PUT    | The doctor marks the visit completed after it has started |
+| `/appointments/reschedule`    | PUT    | The patient moves a booked visit onto another open slot |
 
 ---
 
@@ -210,11 +215,11 @@ The backend also exposes interactive API documentation through Swagger UI at `ht
 
 | Endpoint              | Method | Description                 |
 | --------------------- | ------ | --------------------------- |
-| `/consultations`      | GET    | Fetch all consultations     |
-| `/consultations/{id}` | GET    | Fetch consultation by ID    |
-| `/consultations`      | POST   | Create a new consultation   |
-| `/consultations`      | PUT    | Update consultation details |
-| `/consultations/{id}` | DELETE | Delete consultation by ID   |
+| `/consultations`      | GET    | List consultations for the caller's appointments |
+| `/consultations/{id}` | GET    | Fetch one consultation when the caller is on that appointment |
+| `/consultations`      | POST   | The appointment's doctor creates the note. Returns 201 |
+| `/consultations`      | PUT    | The appointment's doctor updates it |
+| `/consultations/{id}` | DELETE | The appointment's doctor deletes it |
 
 ---
 
@@ -222,12 +227,13 @@ The backend also exposes interactive API documentation through Swagger UI at `ht
 
 | Endpoint                   | Method | Description                    |
 | -------------------------- | ------ | ------------------------------ |
-| `/availabilities`          | GET    | Fetch all availability records |
-| `/availabilities/{id}`     | GET    | Fetch availability by ID       |
-| `/availabilities`          | POST   | Add new availability           |
-| `/availabilities/generate` | POST   | Generate availability slots    |
-| `/availabilities`          | PUT    | Update availability            |
-| `/availabilities/{id}`     | DELETE | Remove availability            |
+| `/availabilities`          | GET    | Doctors see their own slots. Patients see open slots they can book |
+| `/availabilities/page`     | GET    | Same rules, one database page |
+| `/availabilities/{id}`     | GET    | Fetch one slot |
+| `/availabilities`          | POST   | The signed-in doctor adds their own slot. Returns 201 |
+| `/availabilities/generate` | POST   | The signed-in doctor generates their own slots |
+| `/availabilities`          | PUT    | The owning doctor updates a slot |
+| `/availabilities/{id}`     | DELETE | The owning doctor removes a slot |
 
 ---
 
@@ -235,9 +241,11 @@ The backend also exposes interactive API documentation through Swagger UI at `ht
 
 | Endpoint             | Method | Description                                |
 | -------------------- | ------ | ------------------------------------------ |
-| `/audit-logs`        | GET    | Fetch audit logs with optional filters     |
-| `/notification-logs` | GET    | Fetch email send history with filters      |
-| `/reports/summary`   | GET    | Fetch system-level appointment/user counts |
+| `/audit-logs`        | GET    | Fetch the caller's own audit logs |
+| `/notification-logs` | GET    | Fetch email history sent to the caller |
+| `/reports/summary`   | GET    | Counts of users, appointments, and slots. No personal records |
+
+Missing ids return 404. Ownership failures return 403. A missing or invalid JWT returns 401. Error bodies do not include SQL text. A signed-in user can read and change only their own profile. Doctor names stay on open slots, so a patient can book without opening another account.
 
 ---
 
@@ -288,6 +296,8 @@ Flyway applies schema changes in order when the backend starts:
 | `V2__add_scheduling_guards.sql` | Scheduling indexes and availability uniqueness guard |
 | `V3__add_audit_logs.sql` | Audit logging table |
 | `V4__add_notification_logs.sql` | Notification delivery history table |
+| `V5__harden_account_and_scheduling.sql` | Account closure timestamp, appointment slot link, reminder flag, time checks, password reset tokens |
+| `V6__AppointmentRoleTriggers` | NOT NULL identity columns, one booked row per slot, and MySQL triggers that require a patient and a doctor |
 
 ---
 
@@ -298,6 +308,8 @@ erDiagram
     USERS ||--o{ APPOINTMENTS : patient
     USERS ||--o{ APPOINTMENTS : doctor
     USERS ||--o{ AVAILABILITIES : doctor
+    AVAILABILITIES ||--o{ APPOINTMENTS : slot
+    USERS ||--o{ PASSWORD_RESET_TOKENS : resets
     APPOINTMENTS ||--o| CONSULTATIONS : has
 
     USERS {
@@ -307,15 +319,18 @@ erDiagram
         string email UK
         string password
         string phone
+        datetime deleted_at
     }
 
     APPOINTMENTS {
         int appointment_id PK
         int patient_id FK
         int doctor_id FK
+        int availability_id FK
         datetime time_slot_start
         datetime time_slot_end
         string status
+        boolean reminder_sent
     }
 
     CONSULTATIONS {
@@ -351,6 +366,14 @@ erDiagram
         string error_message
         datetime created_at
     }
+
+    PASSWORD_RESET_TOKENS {
+        int token_id PK
+        int user_id FK
+        string token_hash
+        datetime expires_at
+        datetime used_at
+    }
 ```
 
 ---
@@ -358,15 +381,15 @@ erDiagram
 ## Project Strengths
 
 - **Secure Workflows**:
-  - JWT authentication and role-based restrictions separate patient and doctor actions.
+  - JWT authentication, role checks, and per-record ownership separate patient and doctor actions. Password reset uses a single-use emailed token. The signing key comes from `JWT_SECRET`.
 - **Reliable Scheduling**:
-  - Appointment overlap checks and availability generation reduce double-booking risks.
+  - The availability row is locked during booking, and a unique booked-slot key stops two booked visits from sharing one slot.
 - **Traceable Operations**:
   - Audit logs and notification logs make important backend actions easier to review.
 - **Operational Reporting**:
   - Summary reports expose high-level counts for appointments, users, and availability slots.
 - **Developer-Friendly Setup**:
-  - Docker Compose, Flyway, Swagger UI, and automated tests make the backend easier to run and maintain.
+  - Docker Compose, Flyway, and automated tests make the backend easier to run and maintain.
 
 ---
 
